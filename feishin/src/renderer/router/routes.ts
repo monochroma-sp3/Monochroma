@@ -23,6 +23,8 @@ export enum AppRoute {
     LIBRARY_GENRES_DETAIL = '/library/genres/:genreId',
     LIBRARY_SONGS = '/library/songs',
     LOGIN = '/login',
+    MONOCHROMA_IMPORT = '/monochroma/import',
+    MONOCHROMA_USERS = '/monochroma/users',
     NO_NETWORK = '/no-network',
     NOW_PLAYING = '/now-playing',
     PLAYING = '/playing',
@@ -32,9 +34,4 @@ export enum AppRoute {
     SEARCH = '/search/:itemType',
     SERVERS = '/servers',
     SETTINGS = '/settings',
-    MONOCHROMA_ABOUT = '/monochroma/about',
-    MONOCHROMA_DONATE = '/monochroma/donate',
-    MONOCHROMA_DOWNLOAD = '/monochroma/download',
-    MONOCHROMA_IMPORT = '/monochroma/import',
-    MONOCHROMA_SOCIALS = '/monochroma/socials',
 }

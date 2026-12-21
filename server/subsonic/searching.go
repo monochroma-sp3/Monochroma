@@ -77,7 +77,7 @@ func (api *Router) searchAll(ctx context.Context, sp *searchParams, musicFolderI
 		if id, err := tidal.GetOrCreateTidalLibrary(ctx, api.ds); err == nil {
 			tidalLibID = id
 		}
-		// Run the hifi-api JIT sync SYNCHRONOUSLY (bounded by a short timeout) so the
+		// Run the Tidal JIT sync SYNCHRONOUSLY (bounded by a short timeout) so the
 		// freshly-imported Tidal tracks are visible in the SAME search response,
 		// rather than only on the next identical search. A 60-second query cache
 		// (WasSyncedRecently / MarkSynced) prevents redundant calls — and the extra

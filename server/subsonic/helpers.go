@@ -231,7 +231,14 @@ func childFromMediaFile(ctx context.Context, mf model.MediaFile) responses.Child
 	}
 
 	format, _ := getTranscoding(ctx)
-	if mf.Suffix != "" && format != "" && mf.Suffix != format {
+	if mf.ExternalSource == "tidal" {
+		// Tidal tracks are never transcoded locally: a lossy request gets
+		// Tidal's AAC, a lossless one FLAC (see stream.TidalQualityFor).
+		if f := strings.ToLower(format); f != "" && f != "raw" && f != "flac" && f != "alac" && f != "wav" && f != "aiff" && mf.Suffix != "m4a" {
+			child.TranscodedSuffix = "m4a"
+			child.TranscodedContentType = "audio/mp4"
+		}
+	} else if mf.Suffix != "" && format != "" && mf.Suffix != format {
 		child.TranscodedSuffix = format
 		child.TranscodedContentType = mime.TypeByExtension("." + format)
 	}

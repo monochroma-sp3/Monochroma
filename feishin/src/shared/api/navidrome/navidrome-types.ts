@@ -388,6 +388,26 @@ const user = z.object({
 
 const userList = z.array(user);
 
+const createUserParameters = z.object({
+    email: z.string().optional(),
+    isAdmin: z.boolean(),
+    name: z.string(),
+    password: z.string(),
+    userName: z.string(),
+});
+
+const createUser = z.object({
+    id: z.string(),
+});
+
+const deleteUser = z.null();
+
+// Navidrome's REST layer answers 400 with field-level validation errors,
+// e.g. { errors: { userName: 'ra.validation.unique' } }.
+const validationError = z.object({
+    errors: z.record(z.string()).optional(),
+});
+
 const ndUserListSort = {
     NAME: 'name',
 } as const;
@@ -822,6 +842,7 @@ export const ndType = {
         albumList: albumListParameters,
         authenticate: authenticateParameters,
         createPlaylist: createPlaylistParameters,
+        createUser: createUserParameters,
         genreList: genreListParameters,
         moveItem: moveItemParameters,
         playlistList: playlistListParameters,
@@ -846,11 +867,13 @@ export const ndType = {
         albumList,
         authenticate,
         createPlaylist,
+        createUser,
         deleteArtistImage,
         deleteInternetRadioStation,
         deleteInternetRadioStationImage,
         deletePlaylist,
         deletePlaylistImage,
+        deleteUser,
         error,
         genre,
         genreList,
@@ -875,5 +898,6 @@ export const ndType = {
         uploadPlaylistImage,
         user,
         userList,
+        validationError,
     },
 };

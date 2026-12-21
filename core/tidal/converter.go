@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/utils/str"
 )
@@ -29,8 +30,6 @@ func TrackToMediaFile(t TidalTrack, albumID string, libraryID int) model.MediaFi
 		DiscNumber:    t.VolumeNumber,
 		Year:          0, // populated later when the full album is synced (TidalAlbumRef has no release date)
 		Duration:      float32(t.Duration),
-		BitRate:       qualityToBitRate(t.AudioQuality),
-		Suffix:        qualityToSuffix(t.AudioQuality),
 		Genre:         "",
 		Compilation:   false,
 		Comment:       t.Copyright,
@@ -50,8 +49,9 @@ func TrackToMediaFile(t TidalTrack, albumID string, libraryID int) model.MediaFi
 		mf.ExplicitStatus = "e"
 	}
 
-	// Set codec based on quality
-	mf.Codec = qualityToCodec(t.AudioQuality)
+	// Audio format: an estimate from Tidal's tags until the real stream is
+	// probed (see quality.go), which fills in the exact values.
+	setAudioProperties(&mf, EstimateAudio(t, conf.Server.Tidal.DefaultQuality))
 
 	// Handle multiple artists.
 	//
@@ -177,45 +177,6 @@ func ArtistRefToModel(a TidalArtistRef) model.Artist {
 }
 
 // --- Helper functions ---
-
-func qualityToBitRate(quality string) int {
-	switch quality {
-	case "HI_RES_LOSSLESS":
-		return 2000 // Approximate, varies by track
-	case "LOSSLESS":
-		return 1411 // CD quality (16-bit/44.1kHz FLAC)
-	case "HIGH":
-		return 320
-	case "LOW":
-		return 96
-	default:
-		return 1411
-	}
-}
-
-func qualityToSuffix(quality string) string {
-	switch quality {
-	case "HI_RES_LOSSLESS", "LOSSLESS":
-		return "flac"
-	case "HIGH":
-		return "mp4" // AAC
-	case "LOW":
-		return "mp4" // AAC
-	default:
-		return "flac"
-	}
-}
-
-func qualityToCodec(quality string) string {
-	switch quality {
-	case "HI_RES_LOSSLESS", "LOSSLESS":
-		return "flac"
-	case "HIGH", "LOW":
-		return "aac"
-	default:
-		return "flac"
-	}
-}
 
 func ExtractYearFromDate(dateStr string) int {
 	if dateStr == "" {

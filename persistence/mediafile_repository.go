@@ -168,6 +168,21 @@ func (r *mediaFileRepository) UpdateProbeData(id string, data string) error {
 	return err
 }
 
+func (r *mediaFileRepository) UpdateAudioProperties(id string, p model.AudioProperties) error {
+	upd := Update(r.tableName).
+		Set("suffix", p.Suffix).
+		Set("codec", p.Codec).
+		Set("bit_rate", p.BitRate).
+		Set("sample_rate", p.SampleRate).
+		Set("bit_depth", p.BitDepth).
+		Set("channels", p.Channels)
+	if p.Size > 0 {
+		upd = upd.Set("size", p.Size)
+	}
+	_, err := r.executeSQL(upd.Where(Eq{"id": id}))
+	return err
+}
+
 func (r *mediaFileRepository) selectMediaFile(options ...model.QueryOptions) SelectBuilder {
 	sql := r.newSelect(options...).Columns("media_file.*", "library.path as library_path", "library.name as library_name").
 		LeftJoin("library on media_file.library_id = library.id")

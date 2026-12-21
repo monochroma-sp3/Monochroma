@@ -67,6 +67,7 @@ func (api *Router) routes() http.Handler {
 		api.RX(r, "/user", api.users.NewRepository, true)
 		r.Group(func(r chi.Router) {
 			r.Use(api.tidalJITMiddleware)
+			r.Use(api.tidalAlbumJITMiddleware)
 			api.R(r, "/song", model.MediaFile{}, false)
 			api.R(r, "/album", model.Album{}, false)
 			api.addArtistRoute(r)

@@ -110,57 +110,6 @@ func getCredentialsFromBody(r *http.Request) (username string, password string, 
 	return username, password, nil
 }
 
-func getRegistrationBody(r *http.Request) (username, password, email string, err error) {
-	data := make(map[string]string)
-	if err = json.NewDecoder(r.Body).Decode(&data); err != nil {
-		err = errors.New("invalid request payload")
-		return
-	}
-	return data["username"], data["password"], data["email"], nil
-}
-
-func register(ds model.DataStore) func(w http.ResponseWriter, r *http.Request) {
-	return func(w http.ResponseWriter, r *http.Request) {
-		username, password, email, err := getRegistrationBody(r)
-		if err != nil {
-			log.Error(r, "parsing request body", err)
-			_ = rest.RespondWithError(w, http.StatusUnprocessableEntity, err.Error())
-			return
-		}
-		if username == "" || password == "" {
-			_ = rest.RespondWithError(w, http.StatusUnprocessableEntity, "username and password are required")
-			return
-		}
-		if username == anonymousUsername {
-			_ = rest.RespondWithError(w, http.StatusForbidden, "username not allowed")
-			return
-		}
-		existing, err := ds.User(r.Context()).FindByUsername(username)
-		if err == nil && existing != nil {
-			_ = rest.RespondWithError(w, http.StatusConflict, "username already taken")
-			return
-		}
-		now := time.Now()
-		caser := cases.Title(language.Und)
-		newUser := model.User{
-			ID:          id.NewRandom(),
-			UserName:    username,
-			Name:        caser.String(username),
-			Email:       email,
-			NewPassword: password,
-			IsAdmin:     false,
-			LastLoginAt: &now,
-		}
-		if err = ds.User(r.Context()).Put(&newUser); err != nil {
-			log.Error(r, "creating user", "username", username, err)
-			_ = rest.RespondWithError(w, http.StatusInternalServerError, "could not create user")
-			return
-		}
-		log.Info(r, "New user registered", "username", username)
-		doLogin(ds, username, password, w, r)
-	}
-}
-
 func createAdmin(ds model.DataStore) func(w http.ResponseWriter, r *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		username, password, err := getCredentialsFromBody(r)

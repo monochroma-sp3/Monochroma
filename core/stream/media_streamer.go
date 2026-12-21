@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,30 +79,8 @@ func (ms *mediaStreamer) NewStream(ctx context.Context, mf *model.MediaFile, req
 	filePath := mf.AbsolutePath()
 
 	if format == "raw" {
-		// Check if this is a Tidal track — stream from hifi-api instead of local file
 		if mf.ExternalSource == "tidal" && mf.ExternalID != "" {
-			log.Debug(ctx, "Streaming TIDAL track", "id", mf.ID, "externalID", mf.ExternalID,
-				"title", mf.Title, "artist", mf.Artist)
-			body, seeker, contentType, size, err := ms.streamTidal(ctx, mf)
-			if err != nil {
-				return nil, fmt.Errorf("streaming tidal track %s: %w", mf.ExternalID, err)
-			}
-			s.ReadCloser = body
-			// Seeker non-nil → direct FLAC/MP4 file on CDN; http.ServeContent
-			// handles Range requests properly, which iOS AVPlayer requires.
-			if seeker != nil {
-				s.Seeker = seeker
-				s.size = size
-			}
-			switch {
-			case contentType == "audio/flac":
-				s.format = "flac"
-			case contentType == "audio/mp4" || contentType == "audio/aac":
-				s.format = "mp4"
-			default:
-				s.format = mf.Suffix
-			}
-			return s, nil
+			return ms.tidalStream(ctx, s, mf, Request{})
 		}
 
 		log.Debug(ctx, "Streaming RAW file", "id", mf.ID, "path", filePath,
@@ -118,28 +97,10 @@ func (ms *mediaStreamer) NewStream(ctx context.Context, mf *model.MediaFile, req
 		return s, nil
 	}
 
-	// Tidal tracks cannot be transcoded locally — stream raw from hifi-api
+	// Tidal tracks are not transcoded locally: Tidal itself serves a quality
+	// that satisfies the request (see TidalQualityFor).
 	if mf.ExternalSource == "tidal" && mf.ExternalID != "" {
-		log.Debug(ctx, "Tidal track requested with transcoding, streaming raw instead",
-			"id", mf.ID, "externalID", mf.ExternalID, "requestedFormat", format)
-		body, seeker, contentType, size, err := ms.streamTidal(ctx, mf)
-		if err != nil {
-			return nil, fmt.Errorf("streaming tidal track %s: %w", mf.ExternalID, err)
-		}
-		s.ReadCloser = body
-		if seeker != nil {
-			s.Seeker = seeker
-			s.size = size
-		}
-		switch {
-		case contentType == "audio/flac":
-			s.format = "flac"
-		case contentType == "audio/mp4" || contentType == "audio/aac":
-			s.format = "mp4"
-		default:
-			s.format = mf.Suffix
-		}
-		return s, nil
+		return ms.tidalStream(ctx, s, mf, req)
 	}
 
 	job := &streamJob{
@@ -315,17 +276,61 @@ func userName(ctx context.Context) string {
 	}
 }
 
-// streamTidal fetches audio from the Tidal hifi-api proxy for a track marked as external.
-func (ms *mediaStreamer) streamTidal(ctx context.Context, mf *model.MediaFile) (io.ReadCloser, io.Seeker, string, int64, error) {
-	if !conf.Server.Tidal.Enabled {
-		return nil, nil, "", 0, fmt.Errorf("tidal integration is not enabled")
+// TidalQualityFor maps a transcoding request onto the Tidal quality that
+// satisfies it, since Tidal tracks are never transcoded locally:
+//   - no transcoding: the configured quality (best available by default);
+//   - a lossy format (mp3, opus, aac...): Tidal's AAC 320;
+//   - a lossless format limited to <= 48 kHz or 16 bits: CD-quality FLAC.
+func TidalQualityFor(req Request) string {
+	def := conf.Server.Tidal.DefaultQuality
+	switch strings.ToLower(req.Format) {
+	case "", "raw":
+		return def
+	case "flac", "alac", "wav", "aiff":
+		if (req.SampleRate > 0 && req.SampleRate <= 48000) || (req.BitDepth > 0 && req.BitDepth <= 16) {
+			return "LOSSLESS"
+		}
+		return def
+	default:
+		return "HIGH"
 	}
+}
 
+// tidalStream serves a Tidal track at the quality the request allows, and
+// records the real format in the track's labels when it is the configured one.
+func (ms *mediaStreamer) tidalStream(ctx context.Context, s *Stream, mf *model.MediaFile, req Request) (*Stream, error) {
+	if !conf.Server.Tidal.Enabled {
+		return nil, fmt.Errorf("tidal integration is not enabled")
+	}
 	tidalID, err := strconv.Atoi(mf.ExternalID)
 	if err != nil {
-		return nil, nil, "", 0, fmt.Errorf("invalid tidal track ID %q: %w", mf.ExternalID, err)
+		return nil, fmt.Errorf("invalid tidal track ID %q: %w", mf.ExternalID, err)
 	}
+	quality := TidalQualityFor(req)
+	log.Debug(ctx, "Streaming Tidal track", "id", mf.ID, "externalID", mf.ExternalID,
+		"title", mf.Title, "quality", quality, "requestedFormat", req.Format, "requestedBitRate", req.BitRate)
 
-	client := tidal.NewClient()
-	return client.StreamAudio(ctx, tidalID, conf.Server.Tidal.DefaultQuality)
+	body, seeker, contentType, size, err := tidal.NewClient().StreamAudio(ctx, tidalID, quality)
+	if err != nil {
+		return nil, fmt.Errorf("streaming tidal track %s: %w", mf.ExternalID, err)
+	}
+	s.ReadCloser = body
+	// With a seeker and an exact size, http.ServeContent answers Range
+	// requests (scrubbing; iOS AVPlayer requires them).
+	if seeker != nil {
+		s.Seeker = seeker
+		s.size = size
+	}
+	switch contentType {
+	case "audio/flac":
+		s.format = "flac"
+	case "audio/mp4", "audio/aac":
+		s.format = "m4a" // audio/mp4 in Navidrome's MIME table (".mp4" is not registered)
+	default:
+		s.format = mf.Suffix
+	}
+	if quality == conf.Server.Tidal.DefaultQuality {
+		tidal.RecordStreamedQuality(ctx, ms.ds, mf, tidalID)
+	}
+	return s, nil
 }

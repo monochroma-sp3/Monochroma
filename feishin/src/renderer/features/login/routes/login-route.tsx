@@ -62,11 +62,10 @@ const LoginRoute = () => {
     // firstTime mirrors the server's own zero-users check (window.FIRST_TIME,
     // set by feishinSettings in server/server.go) — on a fresh instance there's
     // no admin to log into yet, so the page opens straight into a dedicated
-    // "create admin" form instead of the normal login/register toggle.
+    // "create admin" form instead of the login form. There is no public
+    // registration: afterwards, accounts are created by an admin.
     const firstTime = window.FIRST_TIME === true || window.FIRST_TIME === 'true';
-    const [mode, setMode] = useState<'createAdmin' | 'login' | 'register'>(
-        firstTime ? 'createAdmin' : 'login',
-    );
+    const mode: 'createAdmin' | 'login' = firstTime ? 'createAdmin' : 'login';
     const { addServer, deleteServer, setCurrentServer, updateServer } = useAuthStoreActions();
     const currentServer = useCurrentServer();
     const serverList = useServerList();
@@ -78,8 +77,6 @@ const LoginRoute = () => {
     const serverUrl = window.SERVER_URL || '';
     const remoteUrl = window.REMOTE_URL || '';
     const legacyAuth = serverLock && isLegacyAuth();
-    const registrationEnabled =
-        window.ENABLE_REGISTRATION === true || window.ENABLE_REGISTRATION === 'true';
 
     const config = [
         {
@@ -150,13 +147,12 @@ const LoginRoute = () => {
         try {
             setIsLoading(true);
 
-            if (mode === 'register' || mode === 'createAdmin') {
+            if (mode === 'createAdmin') {
                 if (values.password !== values.confirmPassword) {
                     setIsLoading(false);
                     return toast.error({ message: 'Passwords do not match' });
                 }
-                const endpoint = mode === 'createAdmin' ? '/auth/createAdmin' : '/auth/register';
-                const res = await fetch(`${serverUrl}${endpoint}`, {
+                const res = await fetch(`${serverUrl}/auth/createAdmin`, {
                     body: JSON.stringify({
                         password: values.password,
                         username: values.username,
@@ -172,15 +168,9 @@ const LoginRoute = () => {
                     } catch {
                         serverMessage = '';
                     }
-                    const defaultMessage =
-                        mode === 'createAdmin'
-                            ? 'Could not create admin account'
-                            : 'Registration failed';
-                    const message =
-                        res.status === 409
-                            ? 'That username has been already taken'
-                            : serverMessage || defaultMessage;
-                    return toast.error({ message });
+                    return toast.error({
+                        message: serverMessage || 'Could not create admin account',
+                    });
                 }
             }
 
@@ -276,7 +266,7 @@ const LoginRoute = () => {
     const isSubmitDisabled =
         !form.values.username ||
         !form.values.password ||
-        ((mode === 'register' || mode === 'createAdmin') && !form.values.confirmPassword);
+        (mode === 'createAdmin' && !form.values.confirmPassword);
     const serverIcon = SERVER_ICONS[serverType as ServerType];
     const serverDisplayName = SERVER_NAMES[serverType as ServerType];
 
@@ -328,7 +318,7 @@ const LoginRoute = () => {
                                     variant="filled"
                                     {...form.getInputProps('password')}
                                 />
-                                {(mode === 'register' || mode === 'createAdmin') && (
+                                {mode === 'createAdmin' && (
                                     <PasswordInput
                                         label="Confirm password"
                                         required
@@ -348,20 +338,8 @@ const LoginRoute = () => {
                             >
                                 {mode === 'login'
                                     ? t('common.login', { defaultValue: 'Login' })
-                                    : mode === 'createAdmin'
-                                      ? 'Create Admin Account'
-                                      : 'Register'}
+                                    : 'Create Admin Account'}
                             </Button>
-                            {mode !== 'createAdmin' && registrationEnabled && (
-                                <Button
-                                    fullWidth
-                                    onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
-                                    type="button"
-                                    variant="subtle"
-                                >
-                                    {mode === 'login' ? 'Create an account' : 'Back to login'}
-                                </Button>
-                            )}
                         </Stack>
                     </form>
                 </Paper>

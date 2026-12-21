@@ -215,18 +215,10 @@ func (s *Server) mountAuthenticationRoutes() chi.Router {
 
 			rateLimiter := httprate.LimitByIP(conf.Server.AuthRequestLimit, conf.Server.AuthWindowLength)
 			r.With(rateLimiter).Post("/login", login(s.ds))
-			if conf.Server.EnablePublicRegistration {
-				// Registration is abusable (mass account creation), so it gets
-				// the same per-IP limiter as login.
-				r.With(rateLimiter).Post("/register", register(s.ds))
-			}
 		} else {
 			log.Warn("Login rate limit is disabled! Consider enabling it to be protected against brute-force attacks")
 
 			r.Post("/login", login(s.ds))
-			if conf.Server.EnablePublicRegistration {
-				r.Post("/register", register(s.ds))
-			}
 		}
 		r.Post("/createAdmin", createAdmin(s.ds))
 	})
@@ -260,7 +252,22 @@ func (s *Server) mountRootRedirector() {
 func (s *Server) frontendAssetsHandler() http.Handler {
 	r := chi.NewRouter()
 
-	r.Handle("/", Index(s.ds, ui.BuildAssets()))
+	index := Index(s.ds, ui.BuildAssets())
+	r.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The index references its assets relatively ("./assets/..."). Served
+		// at "/app" (no trailing slash) the browser resolves them to
+		// "/assets/...", which belongs to Feishin's catch-all and returns HTML,
+		// so the admin UI loads as a blank page. Redirect to "/app/".
+		if !strings.HasSuffix(r.URL.Path, "/") {
+			target := r.URL.Path + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			return
+		}
+		index.ServeHTTP(w, r)
+	}))
 	r.Handle("/*", http.StripPrefix(s.appRoot, http.FileServer(http.FS(ui.BuildAssets()))))
 	return r
 }
@@ -335,11 +342,6 @@ func (s *Server) feishinSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := scheme + "://" + r.Host
 
-	registration := "false"
-	if conf.Server.EnablePublicRegistration {
-		registration = "true"
-	}
-
 	// firstTime mirrors the same check Navidrome's own /app login page uses
 	// (serve_index.go) to decide whether to show a "create admin" form instead
 	// of a login form — Feishin's login page uses it the same way.
@@ -358,10 +360,9 @@ window.SERVER_TYPE = "navidrome";
 window.SERVER_LOCK = "true";
 window.LEGACY_AUTHENTICATION = "false";
 window.ANALYTICS_DISABLED = "true";
-window.ENABLE_REGISTRATION = %q;
 window.TRANSFER_URL = %q;
 window.FIRST_TIME = %q;
-`, origin, registration, conf.Server.Feishin.TransferURL, firstTime)
+`, origin, conf.Server.Feishin.TransferURL, firstTime)
 }
 
 // validateTLSCertificates validates the TLS certificate and key files before starting the server.

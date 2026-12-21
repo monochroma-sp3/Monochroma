@@ -2,7 +2,7 @@
 # Copy to `navidrome.toml` and fill in. `navidrome.toml` is gitignored, so real
 # keys never get committed. `./setup.sh` can generate this for you.
 
-EnablePublicRegistration = true
+# No public sign-up: admins create accounts from the web UI (Platform → Create Account).
 EnableSharing = true
 
 # Optional scrobbling. Get a key/secret at https://www.last.fm/api/account/create
@@ -23,8 +23,16 @@ Path    = "./feishin/out/web"
 # leave as-is for a local install, or point at your public importer URL.
 TransferURL = "http://localhost:8080/transfer"
 
-# Tidal audio provider — proxied through the local hifi-api service.
+# Tidal audio provider. Navidrome calls Tidal's API directly with the account
+# linked by `./navidrome tidal login` (check it with `./navidrome tidal status`).
 [Tidal]
 Enabled        = true
-HifiApiURL     = "http://localhost:8001"
-DefaultQuality = "LOSSLESS"
+# HI_RES_LOSSLESS (default) = best available, FLAC up to 24-bit/192 kHz;
+# LOSSLESS = FLAC 16-bit/44.1 kHz (smaller files); HIGH = AAC 320.
+# FLAC is served bit-perfect as native .flac.
+DefaultQuality = "HI_RES_LOSSLESS"
+# Catalog region for search/metadata.
+CountryCode    = "US"
+# Where the OAuth token is stored. Default: <DataFolder>/tidal_token.json.
+# Keep this file private: it grants access to your Tidal account.
+# TokenFile    = "/path/to/tidal_token.json"

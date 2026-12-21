@@ -46,6 +46,17 @@ export const contract = c.router({
             500: resultWithHeaders(ndType._response.error),
         },
     },
+    createUser: {
+        body: ndType._parameters.createUser,
+        method: 'POST',
+        path: 'user',
+        responses: {
+            200: resultWithHeaders(ndType._response.createUser),
+            400: resultWithHeaders(ndType._response.validationError),
+            403: resultWithHeaders(ndType._response.error),
+            500: resultWithHeaders(ndType._response.error),
+        },
+    },
     deleteArtistImage: {
         body: null,
         method: 'DELETE',
@@ -88,6 +99,17 @@ export const contract = c.router({
         path: 'playlist/:id/image',
         responses: {
             200: resultWithHeaders(ndType._response.deletePlaylistImage),
+            500: resultWithHeaders(ndType._response.error),
+        },
+    },
+    deleteUser: {
+        body: null,
+        method: 'DELETE',
+        path: 'user/:id',
+        responses: {
+            200: resultWithHeaders(ndType._response.deleteUser),
+            403: resultWithHeaders(ndType._response.error),
+            404: resultWithHeaders(ndType._response.error),
             500: resultWithHeaders(ndType._response.error),
         },
     },

@@ -17,7 +17,7 @@ Monochroma is a [Navidrome](https://www.navidrome.org) fork that adds **Tidal st
 ---
 # Self-Hosting
 
-Monochroma is designed to run on a Linux VPS (Ubuntu/Debian) alongside its two companion services: `hifi-api` (Tidal audio, port 8001) and the playlist transferer (port 8080).
+Monochroma is designed to run on a Linux VPS (Ubuntu/Debian) alongside one companion service, the playlist transferer (port 8080). Tidal is reached directly by the server itself: there is no separate audio service to run. You need a paid Tidal account (HiFi/HiFi Plus for lossless); free accounts can search but get a 403 on playback.
 
 ```bash
 git clone https://github.com/monochroma-sp3/Monochroma.git
@@ -25,11 +25,20 @@ cd Monochroma
 ./setup.sh
 ```
 
-`setup.sh` installs the required toolchains (Go, Node, npm/pnpm, Python), builds both web UIs (Navidrome's own admin UI at `/app` and the Feishin client at `/`) and then the server itself, sets up `hifi-api` and the playlist transferer (each in their own venv), walks you through the Tidal login for `hifi-api`, writes `navidrome.toml`/`.env.local` from the example templates, and, if you opt in, installs systemd services for all three components so the whole stack starts on boot. It's safe to re-run: existing pieces are detected and reused.
+`setup.sh` installs the required toolchains (Go, Node, npm/pnpm, Python), builds both web UIs (Navidrome's own admin UI at `/app` and the Feishin client at `/`) and then the server itself, sets up the playlist transferer in its own venv, writes `navidrome.toml`/`.env.local` from the example templates, walks you through linking your Tidal account (`./navidrome tidal login`), and, if you opt in, installs systemd services for the server and the transferer so the whole stack starts on boot. It's safe to re-run: existing pieces are detected and reused.
 
 > **Building manually?** Don't use a bare `go build`: the server embeds `ui/build/*` at compile time and that directory isn't checked in, so a plain `go build` produces a binary whose `/app` returns *404 page not found*. Use `make build`, which builds the admin UI first, or run `setup.sh`.
 
-Once running, open `http://localhost:4533` for the Feishin UI (`/app` for Navidrome's own admin UI). Put it behind a reverse proxy (nginx/Caddy) with TLS for anything beyond local use, and keep `hifi-api`'s port firewalled to localhost; only Navidrome needs to reach it.
+Once running, open `http://localhost:4533` for the Feishin UI (`/app` for Navidrome's own admin UI). Put it behind a reverse proxy (nginx/Caddy) with TLS for anything beyond local use,.
+
+### Tidal account
+
+```bash
+./navidrome tidal login     # prints a link: open it, log in to Tidal, approve the device
+./navidrome tidal status    # checks that the saved token works
+```
+
+The token is saved to `tidal_token.json` in the data folder (override with `[Tidal] TokenFile`). It grants access to your Tidal account, so keep it private; it is gitignored. Run `login` again to add more accounts; requests are spread across all of them. A running server picks up a new token without a restart.
 
 ## Updating an existing instance
 
@@ -38,16 +47,17 @@ Pull the new code and re-run the setup script. It doubles as the updater:
 ```bash
 cd ~/Monochroma                                     # wherever you cloned it
 cp navidrome.db navidrome.db.bak                    # cheap insurance
-sudo systemctl stop monochroma transferer hifi      # skip if you don't use the services
+sudo systemctl stop monochroma transferer           # skip if you don't use the services
 git pull
 ./setup.sh
-sudo systemctl start monochroma transferer hifi     # skip if setup.sh already restarted them
+sudo systemctl start monochroma transferer          # skip if setup.sh already restarted them
 ```
 
 A few things worth knowing:
 
 - **Stop the services before rebuilding.** The Go build writes over `./navidrome`, and Linux refuses to overwrite a running executable (`text file busy`), so the build fails if the server is still up.
-- **Your configuration survives.** `setup.sh` rebuilds both web UIs, the server, and refreshes the Python dependencies, but it leaves `navidrome.toml`, `.env.local`, `hifi-api/token.json` and `transferer/.env` exactly as they are. It never re-prompts for anything already configured.
+- **Your configuration survives.** `setup.sh` rebuilds both web UIs, the server, and refreshes the Python dependencies, but it leaves `navidrome.toml`, `.env.local`, `tidal_token.json` and `transferer/.env` exactly as they are. It never re-prompts for anything already configured.
+- **Upgrading from a version that used `hifi-api`?** Your Tidal login carries over: on first start (or `./navidrome tidal status`) the server copies `hifi-api/token.json` to `tidal_token.json`. If an old `hifi` service is still around, stop it first (`sudo systemctl stop hifi`); `setup.sh` then offers to disable and remove it. Once `./navidrome tidal status` says OK, the `hifi-api/` folder can be deleted.
 - **Say yes to the systemd prompt again.** Re-installing the units is how you pick up changes to the service definitions themselves, and it restarts everything for you, so you can skip the final `start` command.
 - **Database migrations are automatic.** They run on the next server start, which is why the backup above is worth the two seconds.
 - **Local edits can block the pull.** If you've modified tracked files, `git pull` will complain; `git stash`, pull, then `git stash pop`. Note that `navidrome.toml` is gitignored, so ordinary configuration changes never conflict.

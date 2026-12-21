@@ -1,15 +1,10 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-    RiCupLine,
-    RiDownloadLine,
-    RiGroupLine,
-    RiInformationLine,
-    RiPlayListAddLine,
-} from 'react-icons/ri';
+import { RiPlayListAddLine, RiTeamLine } from 'react-icons/ri';
 
 import styles from './mobile-sidebar.module.css';
 
+import MonochromaLogo from '/@/renderer/features/servers/assets/navidrome.png';
 import { ActionBar } from '/@/renderer/features/sidebar/components/action-bar';
 import { SidebarIcon } from '/@/renderer/features/sidebar/components/sidebar-icon';
 import { SidebarItem } from '/@/renderer/features/sidebar/components/sidebar-item';
@@ -19,8 +14,8 @@ import {
     SidebarSharedPlaylistList,
     useSidebarPlaylistAddDragMonitor,
 } from '/@/renderer/features/sidebar/components/sidebar-playlist-list';
-import MonochromaLogo from '/@/renderer/features/servers/assets/navidrome.png';
 import { AppRoute } from '/@/renderer/router/routes';
+import { useIsAdmin } from '/@/renderer/store';
 import {
     SidebarItemType,
     useSidebarItems,
@@ -44,6 +39,8 @@ const MobileSidebarPlaylistSection = () => {
 
 export const MobileSidebar = () => {
     const { t } = useTranslation();
+    const { isAdmin } = useIsAdmin();
+    const showPlatform = isAdmin || Boolean(window.TRANSFER_URL);
     const sidebarPlaylistList = useSidebarPlaylistList();
 
     const translatedSidebarItemMap = useMemo(
@@ -113,47 +110,33 @@ export const MobileSidebar = () => {
                     defaultValue={['library', 'playlists', 'platform']}
                     multiple
                 >
-                    <Accordion.Item value="platform">
-                        <Accordion.Control>
-                            <Text fw={600} variant="secondary">
-                                Platform
-                            </Text>
-                        </Accordion.Control>
-                        <Accordion.Panel>
-                            {Boolean(window.TRANSFER_URL) && (
-                                <SidebarItem to={AppRoute.MONOCHROMA_IMPORT}>
-                                    <Group gap="sm">
-                                        <RiPlayListAddLine />
-                                        Import Playlist
-                                    </Group>
-                                </SidebarItem>
-                            )}
-                            <SidebarItem to={AppRoute.MONOCHROMA_DOWNLOAD}>
-                                <Group gap="sm">
-                                    <RiDownloadLine />
-                                    Download APP
-                                </Group>
-                            </SidebarItem>
-                            <SidebarItem to={AppRoute.MONOCHROMA_DONATE}>
-                                <Group gap="sm">
-                                    <RiCupLine />
-                                    Donate
-                                </Group>
-                            </SidebarItem>
-                            <SidebarItem to={AppRoute.MONOCHROMA_SOCIALS}>
-                                <Group gap="sm">
-                                    <RiGroupLine />
-                                    Socials
-                                </Group>
-                            </SidebarItem>
-                            <SidebarItem to={AppRoute.MONOCHROMA_ABOUT}>
-                                <Group gap="sm">
-                                    <RiInformationLine />
-                                    About
-                                </Group>
-                            </SidebarItem>
-                        </Accordion.Panel>
-                    </Accordion.Item>
+                    {showPlatform && (
+                        <Accordion.Item value="platform">
+                            <Accordion.Control>
+                                <Text fw={600} variant="secondary">
+                                    Platform
+                                </Text>
+                            </Accordion.Control>
+                            <Accordion.Panel>
+                                {Boolean(window.TRANSFER_URL) && (
+                                    <SidebarItem to={AppRoute.MONOCHROMA_IMPORT}>
+                                        <Group gap="sm">
+                                            <RiPlayListAddLine />
+                                            Import Playlist
+                                        </Group>
+                                    </SidebarItem>
+                                )}
+                                {isAdmin && (
+                                    <SidebarItem to={AppRoute.MONOCHROMA_USERS}>
+                                        <Group gap="sm">
+                                            <RiTeamLine />
+                                            Accounts
+                                        </Group>
+                                    </SidebarItem>
+                                )}
+                            </Accordion.Panel>
+                        </Accordion.Item>
+                    )}
                     <Accordion.Item value="library">
                         <Accordion.Control>
                             <Text fw={600} variant="secondary">

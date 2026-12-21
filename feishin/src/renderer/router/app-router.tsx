@@ -85,17 +85,9 @@ const FavoritesRoute = lazy(() => import('/@/renderer/features/favorites/routes/
 
 const SettingsRoute = lazy(() => import('/@/renderer/features/settings/routes/settings-route'));
 
-const DownloadRoute = lazy(
-    () => import('/@/renderer/features/monochroma/routes/download-route'),
-);
-
-const AboutRoute = lazy(() => import('/@/renderer/features/monochroma/routes/about-route'));
-
-const DonateRoute = lazy(() => import('/@/renderer/features/monochroma/routes/donate-route'));
-
 const ImportRoute = lazy(() => import('/@/renderer/features/monochroma/routes/import-route'));
 
-const SocialsRoute = lazy(() => import('/@/renderer/features/monochroma/routes/socials-route'));
+const UsersRoute = lazy(() => import('/@/renderer/features/monochroma/routes/users-route'));
 
 const LazyLyricsSettingsContextModal = lazy(() =>
     import('/@/renderer/features/lyrics/components/lyrics-settings-modal').then((module) => ({
@@ -320,24 +312,12 @@ export const AppRouter = () => {
                                             </Route>
                                         </Route>
                                         <Route
-                                            element={<DownloadRoute />}
-                                            path={AppRoute.MONOCHROMA_DOWNLOAD}
-                                        />
-                                        <Route
-                                            element={<AboutRoute />}
-                                            path={AppRoute.MONOCHROMA_ABOUT}
-                                        />
-                                        <Route
-                                            element={<DonateRoute />}
-                                            path={AppRoute.MONOCHROMA_DONATE}
-                                        />
-                                        <Route
                                             element={<ImportRoute />}
                                             path={AppRoute.MONOCHROMA_IMPORT}
                                         />
                                         <Route
-                                            element={<SocialsRoute />}
-                                            path={AppRoute.MONOCHROMA_SOCIALS}
+                                            element={<UsersRoute />}
+                                            path={AppRoute.MONOCHROMA_USERS}
                                         />
                                         <Route element={<InvalidRoute />} path="*" />
                                     </Route>

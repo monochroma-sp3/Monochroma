@@ -3,6 +3,8 @@ package nativeapi
 import (
 	"encoding/json"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/tidal"
 	"github.com/navidrome/navidrome/log"
+	"golang.org/x/sync/errgroup"
 )
 
 // jitRecentQueries throttles identical JIT syncs so a single user keystroke that
@@ -58,6 +61,52 @@ func (api *Router) tidalJITMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// maxConcurrentAlbumSyncs bounds parallel Tidal album fetches per request.
+const maxConcurrentAlbumSyncs = 4
+
+// tidalAlbumJITMiddleware imports the full track list of any Tidal album being
+// opened (GET /album/{id}) or listed (GET /song?album_id=...). Search only
+// imports the tracks that matched the query, so without this an album shows
+// just those. The Subsonic handlers do the same, but Feishin and the admin UI
+// open albums through this API.
+func (api *Router) tidalAlbumJITMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conf.Server.Tidal.Enabled && r.Method == http.MethodGet {
+			if ids := requestedTidalAlbums(r); len(ids) > 0 {
+				ctx := r.Context()
+				client := tidal.NewClient()
+				var g errgroup.Group
+				g.SetLimit(maxConcurrentAlbumSyncs)
+				for _, id := range ids {
+					g.Go(func() error {
+						if err := tidal.SyncAlbumOnce(ctx, api.ds, client, id); err != nil {
+							log.Error(ctx, "Failed to JIT sync Tidal album tracks", "tidalID", id, err)
+						}
+						return nil
+					})
+				}
+				_ = g.Wait()
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requestedTidalAlbums returns the Tidal IDs of the albums a request opens.
+func requestedTidalAlbums(r *http.Request) []int {
+	candidates := r.URL.Query()["album_id"]
+	if dir, id := path.Split(strings.TrimSuffix(r.URL.Path, "/")); strings.HasSuffix(dir, "/album/") {
+		candidates = append(candidates, id)
+	}
+	var ids []int
+	for _, c := range candidates {
+		if id, ok := tidal.ParseTidalAlbumID(c); ok && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // extractFilterQuery returns the user-typed search text from a REST list request.

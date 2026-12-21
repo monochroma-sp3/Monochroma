@@ -82,7 +82,6 @@ type configOptions struct {
 	EnableArtworkUpload             bool
 	MaxImageUploadSize              string
 	EnableSharing                   bool
-	EnablePublicRegistration        bool
 	ShareURL                        string
 	DefaultShareExpiration          time.Duration
 	DefaultDownloadableShare        bool
@@ -259,8 +258,10 @@ type extAuthOptions struct {
 }
 
 type tidalOptions struct {
-	Enabled        bool
-	HifiApiURL     string
+	Enabled bool
+	// TokenFile holds the Tidal OAuth credentials (written by
+	// `navidrome tidal login`). Empty means <DataFolder>/tidal_token.json.
+	TokenFile      string
 	CountryCode    string
 	DefaultQuality string
 }
@@ -832,9 +833,9 @@ func setViperDefaults() {
 	viper.SetDefault("plugins.autoreload", false)
 	viper.SetDefault("plugins.loglevel", "")
 	viper.SetDefault("tidal.enabled", false)
-	viper.SetDefault("tidal.hifiapiurl", "http://localhost:8001")
+	viper.SetDefault("tidal.tokenfile", "")
 	viper.SetDefault("tidal.countrycode", "US")
-	viper.SetDefault("tidal.defaultquality", "LOSSLESS")
+	viper.SetDefault("tidal.defaultquality", "HI_RES_LOSSLESS")
 	viper.SetDefault("feishin.enabled", false)
 	viper.SetDefault("feishin.path", "")
 	viper.SetDefault("feishin.transferurl", "")

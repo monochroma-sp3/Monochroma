@@ -120,6 +120,22 @@ func (m *MockMediaFileRepo) UpdateProbeData(id string, data string) error {
 	return model.ErrNotFound
 }
 
+func (m *MockMediaFileRepo) UpdateAudioProperties(id string, p model.AudioProperties) error {
+	if m.Err {
+		return errors.New("error")
+	}
+	d, ok := m.Data[id]
+	if !ok {
+		return model.ErrNotFound
+	}
+	d.Suffix, d.Codec, d.BitRate = p.Suffix, p.Codec, p.BitRate
+	d.SampleRate, d.BitDepth, d.Channels = p.SampleRate, p.BitDepth, p.Channels
+	if p.Size > 0 {
+		d.Size = p.Size
+	}
+	return nil
+}
+
 func (m *MockMediaFileRepo) Delete(id string) error {
 	if m.Err {
 		return errors.New("error")

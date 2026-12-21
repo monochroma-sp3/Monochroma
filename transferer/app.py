@@ -4,8 +4,10 @@ nd-tools — Lightweight Navidrome utility service for Railway.
 
 Routes:
   /           Menu showing available options
-  /register   Create a new Navidrome user
   /transfer   Import playlists from external services
+
+There is no user registration: accounts are created by a Monochroma admin
+(from the web UI). Transfers run with each user's own credentials.
 """
 
 import csv
@@ -95,39 +97,15 @@ class _Job:
 # Config – set via Railway env vars
 # ---------------------------------------------------------------------------
 NAVIDROME_URL = os.getenv("NAVIDROME_URL", "http://localhost:4533")
-ND_ADMIN_USER = os.getenv("ND_ADMIN_USER")
-ND_ADMIN_PASS = os.getenv("ND_ADMIN_PASS")
 
 # ---------------------------------------------------------------------------
 # Helpers — Navidrome API
 # ---------------------------------------------------------------------------
 
-def _nd_api(path):
-    """Build full URL for Navidrome's native REST API."""
-    base = NAVIDROME_URL.rstrip("/")
-    return f"{base}/api{path}"
-
-
 def _nd_subsonic(endpoint, params=None):
     """Build full URL for Navidrome's Subsonic-compatible API."""
     base = NAVIDROME_URL.rstrip("/")
     return f"{base}/rest/{endpoint}"
-
-
-def _admin_token():
-    """Login as admin and return JWT token."""
-    if not ND_ADMIN_USER or not ND_ADMIN_PASS:
-        raise RuntimeError(
-            "ND_ADMIN_USER / ND_ADMIN_PASS are not configured on this server."
-        )
-    base = NAVIDROME_URL.rstrip("/")
-    r = requests.post(
-        f"{base}/auth/login",
-        json={"username": ND_ADMIN_USER, "password": ND_ADMIN_PASS},
-        timeout=10,
-    )
-    r.raise_for_status()
-    return r.json()["token"]
 
 
 def _subsonic_params(username, password):
@@ -522,13 +500,6 @@ def home():
   <p class="subtitle">Tools for Monochroma</p>
 
   <div class="nav-links">
-    <a class="nav-link" href="/register">
-      <span class="nav-icon">👤</span>
-      <div>
-        <div class="nav-label">Registration</div>
-        <div class="nav-desc">Create a new account</div>
-      </div>
-    </a>
     <a class="nav-link" href="/transfer">
       <span class="nav-icon">📥</span>
       <div>
@@ -539,160 +510,6 @@ def home():
   </div>
 </div>
 """)
-
-
-# ============================================================================
-#  /register  — User registration
-# ============================================================================
-
-@app.route("/register", methods=["GET"])
-def register_form():
-    return _page("Registration", """
-<div class="card">
-  <h1>Create Account</h1>
-  <p class="subtitle">Register a new user on Monochroma</p>
-
-  <form id="regForm" onsubmit="return doRegister(event)">
-    <div class="field">
-      <label for="username">Username</label>
-      <input type="text" id="username" name="username" required
-             pattern="\\S+"
-             title="Username cannot contain spaces"
-             placeholder="e.g. shinji">
-    </div>
-    <div class="field">
-      <label for="email">Email</label>
-      <input type="email" id="email" name="email"
-             placeholder="e.g. shinjigetin.therobot@evamail.com">
-    </div>
-    <div class="field">
-      <label for="password">Password</label>
-      <input type="password" id="password" name="password" required minlength="4"
-             placeholder="At least 4 characters">
-    </div>
-    <div class="field">
-      <label for="password2">Confirm Password</label>
-      <input type="password" id="password2" required minlength="4"
-             placeholder="'Yep, that\\'s my password!'">
-    </div>
-    <div id="regMsg"></div>
-    <button type="submit" id="regBtn">Create Account</button>
-  </form>
-  <a href="/" class="back-link">← Back to menu</a>
-</div>
-<script>
-async function doRegister(e) {
-  e.preventDefault();
-  const btn = document.getElementById('regBtn');
-  const msg = document.getElementById('regMsg');
-  const u = document.getElementById('username').value.trim();
-  const em = document.getElementById('email').value.trim();
-  const p1 = document.getElementById('password').value;
-  const p2 = document.getElementById('password2').value;
-
-  if (/\\s/.test(u)) {
-    msg.className = 'msg msg-error';
-    msg.textContent = 'Username cannot contain spaces.';
-    return false;
-  }
-  if (p1 !== p2) {
-    msg.className = 'msg msg-error';
-    msg.textContent = 'Passwords do not match.';
-    return false;
-  }
-
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> Creating…';
-  msg.className = ''; msg.textContent = '';
-
-  try {
-    const r = await fetch('/register', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({username: u, email: em, password: p1})
-    });
-    const d = await r.json();
-    if (r.ok) {
-      msg.className = 'msg msg-success';
-      msg.textContent = '✓ Account created successfully! You can now log in with your credentials.';
-      document.getElementById('regForm').reset();
-    } else {
-      msg.className = 'msg msg-error';
-      msg.textContent = d.error || 'Error during creation.';
-    }
-  } catch(err) {
-    msg.className = 'msg msg-error';
-    msg.textContent = 'Connection error. Please try again.';
-  }
-  btn.disabled = false;
-  btn.innerHTML = 'Create Account';
-  return false;
-}
-</script>
-""")
-
-
-@app.route("/register", methods=["POST"])
-def register_action():
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify(error="Invalid request body."), 400
-    username = (data.get("username") or "").strip()
-    email = (data.get("email") or "").strip()
-    password = data.get("password") or ""
-
-    # Validation
-    if not username:
-        return jsonify(error="Username is required."), 400
-    if " " in username:
-        return jsonify(error="Username cannot contain spaces."), 400
-    if len(password) < 4:
-        return jsonify(error="Password must be at least 4 characters long."), 400
-
-    try:
-        token = _admin_token()
-    except Exception as e:
-        return jsonify(error=f"Cannot connect to Monochroma: {e}"), 502
-
-    # Create user via Navidrome native REST API
-    try:
-        r = requests.post(
-            _nd_api("/user"),
-            json={
-                "userName": username,
-                "name": username,
-                "email": email,
-                "password": password,
-                "isAdmin": False,
-            },
-            headers={"x-nd-authorization": f"Bearer {token}"},
-            timeout=10,
-        )
-
-        if r.status_code == 200 or r.status_code == 201:
-            return jsonify(ok=True, message="User created successfully.")
-        else:
-            # Try to extract error message
-            try:
-                err_data = r.json()
-                # Handle Navidrome field-level validation errors (react-admin format)
-                validation = err_data.get("errors")
-                if isinstance(validation, dict) and validation:
-                    if validation.get("userName") == "ra.validation.unique":
-                        return jsonify(error="Username is already taken!"), 409
-                    if validation.get("email") == "ra.validation.unique":
-                        return jsonify(error="Email is already in use!"), 409
-                    # Generic fallback for other validation errors
-                    field, code = next(iter(validation.items()))
-                    return jsonify(
-                        error=f"Invalid field: {field} ({code})"
-                    ), 400
-                err_msg = err_data.get("error") or err_data.get("message") or r.text
-            except Exception:
-                err_msg = r.text
-            return jsonify(error=f"Error from Monochroma: {err_msg}"), r.status_code
-    except Exception as e:
-        return jsonify(error=f"Error during creation: {e}"), 500
 
 
 # ============================================================================

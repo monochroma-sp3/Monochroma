@@ -16,7 +16,8 @@ import (
 	"github.com/navidrome/navidrome/log"
 )
 
-// Client wraps HTTP calls to the hifi-api Tidal proxy.
+// Client calls Tidal's API (api.tidal.com) directly, authenticating with the
+// OAuth credentials in the token file (see auth.go).
 // httpClient has a bounded timeout for JSON API calls; streamClient has no
 // overall timeout because http.Client.Timeout covers body reads too, which
 // would kill any stream longer than the timeout while it's being consumed.
@@ -24,6 +25,7 @@ type Client struct {
 	httpClient   *http.Client
 	streamClient *http.Client
 	baseURL      string
+	tokens       *tokenStore
 }
 
 // Shared HTTP clients. We initialize once so every NewClient() call reuses
@@ -63,82 +65,171 @@ func NewClient() *Client {
 	return &Client{
 		httpClient:   sharedHTTPClient,
 		streamClient: sharedStreamClient,
-		baseURL:      conf.Server.Tidal.HifiApiURL,
+		baseURL:      tidalAPIBaseURL,
+		tokens:       getTokenStore(),
 	}
 }
 
-// doGet performs a GET request to hifi-api and decodes the JSON response into `out`.
+const (
+	tidalAPIBaseURL     = "https://api.tidal.com/v1"
+	rateLimitMaxRetries = 3
+	rateLimitBaseDelay  = time.Second
+	rateLimitMaxDelay   = 10 * time.Second
+	albumItemsPageSize  = 100
+	albumItemsMax       = 1000
+)
+
+// apiError is a non-2xx answer from Tidal's API.
+type apiError struct {
+	Status int
+	Body   string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("tidal: upstream returned %d: %s", e.Status, e.Body)
+}
+
+// countryCode returns the configured catalog region.
+func countryCode() string {
+	if cc := conf.Server.Tidal.CountryCode; cc != "" {
+		return cc
+	}
+	return "US"
+}
+
+// doGet performs an authenticated GET against Tidal's API and decodes the
+// JSON response into `out`. A 401 forces one token refresh and retry; a 429 is
+// retried with exponential backoff (honouring Retry-After, capped at 10s).
+// countryCode is added unless params already carry one, or skipCountry is set.
 func (c *Client) doGet(ctx context.Context, path string, params url.Values, out any) error {
-	u, err := url.Parse(c.baseURL)
+	return c.get(ctx, path, params, true, out)
+}
+
+func (c *Client) get(ctx context.Context, path string, params url.Values, withCountry bool, out any) error {
+	return c.getURL(ctx, c.baseURL+path, params, withCountry, out)
+}
+
+// getURL is get for an absolute URL (e.g. the v2 openapi host).
+func (c *Client) getURL(ctx context.Context, u string, params url.Values, withCountry bool, out any) error {
+	path := u
+	if params == nil {
+		params = url.Values{}
+	}
+	if withCountry && params.Get("countryCode") == "" {
+		params.Set("countryCode", countryCode())
+	}
+	if len(params) > 0 {
+		u += "?" + params.Encode()
+	}
+
+	cred, err := c.tokens.pick()
 	if err != nil {
-		return fmt.Errorf("tidal: invalid base URL %q: %w", c.baseURL, err)
+		return err
 	}
-	u.Path = path
-	u.RawQuery = params.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	token, err := c.tokens.token(ctx, c.httpClient, cred, false)
 	if err != nil {
-		return fmt.Errorf("tidal: creating request: %w", err)
+		return err
 	}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("tidal: request failed: %w", err)
-	}
-	defer resp.Body.Close()
+	refreshed := false
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return fmt.Errorf("tidal: creating request: %w", err)
+		}
+		setTidalHeaders(req)
+		req.Header.Set("Authorization", "Bearer "+token)
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("tidal: upstream returned %d: %s", resp.StatusCode, string(body))
-	}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("tidal: request failed: %w", err)
+		}
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("tidal: decoding response: %w", err)
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized && !refreshed:
+			drain(resp)
+			refreshed = true
+			if token, err = c.tokens.token(ctx, c.httpClient, cred, true); err != nil {
+				return err
+			}
+			continue
+		case resp.StatusCode == http.StatusTooManyRequests && attempt < rateLimitMaxRetries:
+			delay := retryDelay(attempt, resp.Header.Get("Retry-After"))
+			drain(resp)
+			log.Warn(ctx, "Tidal rate limited, retrying", "path", path, "delay", delay, "attempt", attempt+1)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+			continue
+		}
+
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			return &apiError{Status: resp.StatusCode, Body: string(body)}
+		}
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("tidal: decoding response: %w", err)
+		}
+		return nil
 	}
-	return nil
+}
+
+func drain(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	resp.Body.Close()
+}
+
+func retryDelay(attempt int, retryAfter string) time.Duration {
+	delay := min(rateLimitBaseDelay<<attempt, rateLimitMaxDelay)
+	if secs, err := strconv.ParseFloat(retryAfter, 64); err == nil && secs >= 0 {
+		delay = min(delay, time.Duration(secs*float64(time.Second)))
+	}
+	return delay
+}
+
+func pagingParams(limit, offset int) url.Values {
+	return url.Values{
+		"limit":  {strconv.Itoa(limit)},
+		"offset": {strconv.Itoa(offset)},
+	}
 }
 
 // SearchTracks searches for tracks on Tidal.
 func (c *Client) SearchTracks(ctx context.Context, query string, limit, offset int) (*SearchResponse, error) {
-	params := url.Values{
-		"s":      {query},
-		"limit":  {strconv.Itoa(limit)},
-		"offset": {strconv.Itoa(offset)},
-	}
+	params := pagingParams(limit, offset)
+	params.Set("query", query)
 	var resp SearchResponse
-	err := c.doGet(ctx, "/search/", params, &resp)
+	err := c.doGet(ctx, "/search/tracks", params, &resp.Data)
 	return &resp, err
 }
 
 // SearchAlbums searches for albums on Tidal.
 func (c *Client) SearchAlbums(ctx context.Context, query string, limit, offset int) (*SearchResponse, error) {
-	params := url.Values{
-		"al":     {query},
-		"limit":  {strconv.Itoa(limit)},
-		"offset": {strconv.Itoa(offset)},
-	}
+	params := pagingParams(limit, offset)
+	params.Set("query", query)
+	params.Set("types", "ALBUMS")
 	var resp SearchResponse
-	err := c.doGet(ctx, "/search/", params, &resp)
+	err := c.doGet(ctx, "/search/top-hits", params, &resp.Data)
 	return &resp, err
 }
 
 // SearchArtists searches for artists on Tidal.
 func (c *Client) SearchArtists(ctx context.Context, query string, limit, offset int) (*SearchResponse, error) {
-	params := url.Values{
-		"a":      {query},
-		"limit":  {strconv.Itoa(limit)},
-		"offset": {strconv.Itoa(offset)},
-	}
+	params := pagingParams(limit, offset)
+	params.Set("query", query)
+	params.Set("types", "ARTISTS")
 	var resp SearchResponse
-	err := c.doGet(ctx, "/search/", params, &resp)
+	err := c.doGet(ctx, "/search/top-hits", params, &resp.Data)
 	return &resp, err
 }
 
 // GetTrackInfo gets detailed info about a track.
 func (c *Client) GetTrackInfo(ctx context.Context, id int) (*TrackInfoResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
 	var resp TrackInfoResponse
-	err := c.doGet(ctx, "/info/", params, &resp)
+	err := c.doGet(ctx, fmt.Sprintf("/tracks/%d", id), nil, &resp.Data)
 	return &resp, err
 }
 
@@ -148,62 +239,177 @@ func (c *Client) GetTrackStream(ctx context.Context, id int, quality string) (*T
 		quality = conf.Server.Tidal.DefaultQuality
 	}
 	params := url.Values{
-		"id":      {strconv.Itoa(id)},
-		"quality": {quality},
+		"audioquality":      {quality},
+		"playbackmode":      {"STREAM"},
+		"assetpresentation": {"FULL"},
+		"immersiveaudio":    {"false"},
 	}
 	var resp TrackStreamResponse
-	err := c.doGet(ctx, "/track/", params, &resp)
+	err := c.get(ctx, fmt.Sprintf("/tracks/%d/playbackinfo", id), params, false, &resp.Data)
 	return &resp, err
 }
 
 // GetAlbum gets album details including all tracks.
 func (c *Client) GetAlbum(ctx context.Context, id int) (*AlbumResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
 	var resp AlbumResponse
-	err := c.doGet(ctx, "/album/", params, &resp)
+	if err := c.doGet(ctx, fmt.Sprintf("/albums/%d", id), nil, &resp.Data); err != nil {
+		return &resp, err
+	}
+	items, err := c.getAlbumItems(ctx, id)
+	resp.Data.Items = items
 	return &resp, err
+}
+
+// getAlbumItems pages through an album's items until all are fetched.
+func (c *Client) getAlbumItems(ctx context.Context, id int) ([]AlbumItem, error) {
+	var all []AlbumItem
+	for offset := 0; offset < albumItemsMax; offset += albumItemsPageSize {
+		var page struct {
+			TotalNumberOfItems int         `json:"totalNumberOfItems"`
+			Items              []AlbumItem `json:"items"`
+		}
+		err := c.doGet(ctx, fmt.Sprintf("/albums/%d/items", id), pagingParams(albumItemsPageSize, offset), &page)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, page.Items...)
+		if len(page.Items) < albumItemsPageSize || len(all) >= page.TotalNumberOfItems {
+			break
+		}
+	}
+	return all, nil
 }
 
 // GetArtist gets basic artist metadata.
 func (c *Client) GetArtist(ctx context.Context, id int) (*ArtistResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
 	var resp ArtistResponse
-	err := c.doGet(ctx, "/artist/", params, &resp)
-	return &resp, err
+	if err := c.doGet(ctx, fmt.Sprintf("/artists/%d", id), nil, &resp.Artist); err != nil {
+		return &resp, err
+	}
+	if resp.Artist.Picture == "" && resp.Artist.SelectedAlbumCoverFallback != "" {
+		resp.Artist.Picture = resp.Artist.SelectedAlbumCoverFallback
+	}
+	if resp.Artist.Picture != "" {
+		resp.Cover = &ArtistCover{
+			ID:   resp.Artist.ID,
+			Name: resp.Artist.Name,
+			URL:  TidalArtistImageURL(resp.Artist.Picture, 750),
+		}
+	}
+	return &resp, nil
 }
 
-// GetArtistAlbums gets an artist's albums and tracks.
+// GetArtistAlbums gets an artist's albums and EPs/singles. With skipTracks it
+// adds the artist's top tracks; otherwise it collects every track of every
+// release (one request per release, so this is expensive).
 func (c *Client) GetArtistAlbums(ctx context.Context, id int, skipTracks bool) (*ArtistAlbumsResponse, error) {
-	params := url.Values{
-		"f":           {strconv.Itoa(id)},
-		"skip_tracks": {strconv.FormatBool(skipTracks)},
-	}
 	var resp ArtistAlbumsResponse
-	err := c.doGet(ctx, "/artist/", params, &resp)
-	return &resp, err
+	path := fmt.Sprintf("/artists/%d/albums", id)
+	seen := map[int]bool{}
+	for _, filter := range []string{"", "EPSANDSINGLES"} {
+		params := url.Values{"limit": {"100"}}
+		if filter != "" {
+			params.Set("filter", filter)
+		}
+		var page AlbumPaging
+		if err := c.doGet(ctx, path, params, &page); err != nil {
+			log.Warn(ctx, "Tidal: error fetching artist releases", "artistID", id, "filter", filter, err)
+			continue
+		}
+		for _, al := range page.Items {
+			if al.ID != 0 && !seen[al.ID] {
+				seen[al.ID] = true
+				resp.Albums.Items = append(resp.Albums.Items, al)
+			}
+		}
+	}
+
+	if skipTracks {
+		var top struct {
+			Items []TidalTrack `json:"items"`
+		}
+		params := url.Values{"limit": {"15"}}
+		if err := c.doGet(ctx, fmt.Sprintf("/artists/%d/toptracks", id), params, &top); err != nil {
+			log.Warn(ctx, "Tidal: error fetching top tracks", "artistID", id, err)
+		}
+		resp.Tracks = top.Items
+		return &resp, nil
+	}
+
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, 4)
+	)
+	trackLists := make([][]TidalTrack, len(resp.Albums.Items))
+	for i, al := range resp.Albums.Items {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			items, err := c.getAlbumItems(ctx, al.ID)
+			if err != nil {
+				return
+			}
+			tracks := make([]TidalTrack, 0, len(items))
+			for _, it := range items {
+				if it.Type == "" || it.Type == "track" {
+					tracks = append(tracks, it.Item)
+				}
+			}
+			mu.Lock()
+			trackLists[i] = tracks
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	for _, t := range trackLists {
+		resp.Tracks = append(resp.Tracks, t...)
+	}
+	return &resp, nil
 }
 
 // GetCoverArt gets cover art URLs for a track.
 func (c *Client) GetCoverArt(ctx context.Context, id int) (*CoverResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
-	var resp CoverResponse
-	err := c.doGet(ctx, "/cover/", params, &resp)
-	return &resp, err
+	info, err := c.GetTrackInfo(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	album := info.Data.Album
+	if album.Cover == "" {
+		return nil, &apiError{Status: http.StatusNotFound, Body: "cover not found"}
+	}
+	name := album.Title
+	if name == "" {
+		name = info.Data.Title
+	}
+	entryID := album.ID
+	if entryID == 0 {
+		entryID = id
+	}
+	return &CoverResponse{Covers: []CoverEntry{{
+		ID:      entryID,
+		Name:    name,
+		URL1280: TidalCoverURL(album.Cover, 1280),
+		URL640:  TidalCoverURL(album.Cover, 640),
+		URL80:   TidalCoverURL(album.Cover, 80),
+	}}}, nil
 }
 
 // GetLyrics gets lyrics for a track.
 func (c *Client) GetLyrics(ctx context.Context, id int) (*LyricsResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
+	params := url.Values{"locale": {"en_US"}, "deviceType": {"BROWSER"}}
 	var resp LyricsResponse
-	err := c.doGet(ctx, "/lyrics/", params, &resp)
+	err := c.doGet(ctx, fmt.Sprintf("/tracks/%d/lyrics", id), params, &resp.Lyrics)
 	return &resp, err
 }
 
 // GetRecommendations gets track recommendations based on a track ID.
 func (c *Client) GetRecommendations(ctx context.Context, id int) (*RecommendationsResponse, error) {
-	params := url.Values{"id": {strconv.Itoa(id)}}
+	params := url.Values{"limit": {"20"}}
 	var resp RecommendationsResponse
-	err := c.doGet(ctx, "/recommendations/", params, &resp)
+	err := c.doGet(ctx, fmt.Sprintf("/tracks/%d/recommendations", id), params, &resp.Data)
 	return &resp, err
 }
 
@@ -218,9 +424,24 @@ func (c *Client) StreamAudio(ctx context.Context, trackID int, quality string) (
 		quality = conf.Server.Tidal.DefaultQuality
 	}
 
+	// Preferred path: trackManifests delivers the lossless formats that
+	// playbackinfo only pretends to (see manifest.go).
+	body, seeker, ct, size, err := c.streamViaManifest(ctx, trackID, quality)
+	if err == nil {
+		return body, seeker, ct, size, nil
+	}
+	if ctx.Err() != nil {
+		return nil, nil, "", 0, ctx.Err()
+	}
+	log.Warn(ctx, "Tidal trackManifests failed, falling back to playbackinfo (may be lossy)",
+		"trackID", trackID, "quality", quality, err)
+
 	streamResp, err := c.GetTrackStream(ctx, trackID, quality)
 	if err != nil {
 		return nil, nil, "", 0, fmt.Errorf("tidal: getting stream info: %w", err)
+	}
+	if got := streamResp.Data.AudioQuality; got == "HIGH" || got == "LOW" {
+		log.Warn(ctx, "Tidal served lossy audio", "trackID", trackID, "requested", quality, "received", got)
 	}
 
 	if streamResp.Data.ManifestMimeType == "application/dash+xml" {

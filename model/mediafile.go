@@ -432,12 +432,26 @@ func (mfs MediaFiles) ToM3U8(title string, absolutePaths bool) string {
 
 type MediaFileCursor iter.Seq2[MediaFile, error]
 
+// AudioProperties are the audio-format columns of a media file.
+type AudioProperties struct {
+	Suffix     string
+	Codec      string
+	BitRate    int
+	SampleRate int
+	BitDepth   int
+	Channels   int
+	Size       int64
+}
+
 type MediaFileRepository interface {
 	CountAll(options ...QueryOptions) (int64, error)
 	CountBySuffix(options ...QueryOptions) (map[string]int64, error)
 	Exists(id string) (bool, error)
 	Put(m *MediaFile) error
 	UpdateProbeData(id string, data string) error
+	// UpdateAudioProperties sets only the audio-format columns (used for
+	// streamed tracks, whose real format is known only after probing).
+	UpdateAudioProperties(id string, props AudioProperties) error
 	Get(id string) (*MediaFile, error)
 	GetWithParticipants(id string) (*MediaFile, error)
 	GetAll(options ...QueryOptions) (MediaFiles, error)

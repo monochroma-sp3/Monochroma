@@ -205,7 +205,7 @@ func tidalImportTrack(client *tidal.Client, ds model.DataStore) http.HandlerFunc
 		mf.ExternalSource = tidal.ExternalSourceTidal
 		mf.ExternalID = strconv.Itoa(tidalID)
 
-		err = ds.MediaFile(ctx).Put(&mf)
+		err = tidal.SaveTrack(ctx, ds, &mf)
 		if err != nil {
 			log.Error(ctx, "Failed to save Tidal track", "tidalID", tidalID, err)
 			http.Error(w, fmt.Sprintf(`{"error": "failed to save track: %s"}`, err.Error()), http.StatusInternalServerError)
@@ -305,7 +305,7 @@ func tidalImportAlbum(client *tidal.Client, ds model.DataStore) http.HandlerFunc
 				mf.ReleaseDate = album.ReleaseDate
 			}
 
-			if err := ds.MediaFile(ctx).Put(&mf); err != nil {
+			if err := tidal.SaveTrack(ctx, ds, &mf); err != nil {
 				log.Error(ctx, "Failed to save Tidal track", "trackID", track.ID, err)
 				continue
 			}

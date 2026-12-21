@@ -10,10 +10,11 @@ import (
 
 	"github.com/navidrome/navidrome/log"
 	"github.com/navidrome/navidrome/model"
+	"golang.org/x/sync/singleflight"
 )
 
 // recentSyncCache tracks queries that have been JIT-synced recently.
-// The value is the time.Time of the last sync. This avoids hammering hifi-api
+// The value is the time.Time of the last sync. This avoids hammering Tidal
 // with repeated calls for the same query (e.g. typed character-by-character).
 var recentSyncCache sync.Map // map[string]time.Time
 
@@ -96,7 +97,7 @@ func SyncSearchWithLibrary(ctx context.Context, ds model.DataStore, client *Clie
 	// Fire all three searches (tracks/artists/albums) in parallel so queries
 	// by artist name or album title surface direct results, not just tracks
 	// that happen to match. Running them sequentially was the main latency
-	// cost on JIT search — three round-trips to hifi-api instead of one.
+	// cost on JIT search — three round-trips to Tidal instead of one.
 	var (
 		tracksResp                       *SearchResponse
 		artistsResp                      *SearchResponse
@@ -176,7 +177,7 @@ func SyncSearchWithLibrary(ctx context.Context, ds model.DataStore, client *Clie
 		mf.ExternalSource = ExternalSourceTidal
 		mf.ExternalID = strconv.Itoa(track.ID)
 
-		if err := ds.MediaFile(ctx).Put(&mf); err != nil {
+		if err := SaveTrack(ctx, ds, &mf); err != nil {
 			log.Error(ctx, "Failed to save Tidal track during sync", "trackID", track.ID, err)
 			continue
 		}
@@ -206,6 +207,48 @@ func refreshArtistStatsAsync(ds model.DataStore) {
 			log.Error(ctx, "Failed to refresh artist stats after JIT sync", err)
 		}
 	}()
+}
+
+const (
+	albumSyncTTL     = 10 * time.Minute
+	albumSyncTimeout = 20 * time.Second
+)
+
+var (
+	albumSyncGroup singleflight.Group
+	// albumSyncedAt holds the last successful sync per album. Bounded by the
+	// number of Tidal albums opened since startup.
+	albumSyncedAt sync.Map // map[int]time.Time
+)
+
+// SyncAlbumOnce is SyncAlbum for callers that hit the same album repeatedly:
+// concurrent calls share one sync, and an album synced within albumSyncTTL is
+// skipped. Failures are not remembered, so the next request retries.
+func SyncAlbumOnce(ctx context.Context, ds model.DataStore, client *Client, tidalID int) error {
+	_, err, _ := albumSyncGroup.Do(strconv.Itoa(tidalID), func() (any, error) {
+		if v, ok := albumSyncedAt.Load(tidalID); ok && time.Since(v.(time.Time)) < albumSyncTTL {
+			return nil, nil
+		}
+		// Detached: the first caller going away must not fail the others.
+		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), albumSyncTimeout)
+		defer cancel()
+		if err := SyncAlbum(syncCtx, ds, client, tidalID); err != nil {
+			return nil, err
+		}
+		albumSyncedAt.Store(tidalID, time.Now())
+		return nil, nil
+	})
+	return err
+}
+
+// ParseTidalAlbumID is the inverse of TidalAlbumID.
+func ParseTidalAlbumID(id string) (int, bool) {
+	raw, ok := strings.CutPrefix(id, "tidal-album-")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	return n, err == nil && n > 0
 }
 
 // SyncAlbum fetches a specific album and all its tracks from Tidal, and syncs them to the database.
@@ -252,7 +295,7 @@ func SyncAlbum(ctx context.Context, ds model.DataStore, client *Client, tidalID 
 		mf.ExternalSource = ExternalSourceTidal
 		mf.ExternalID = strconv.Itoa(track.ID)
 
-		if err := ds.MediaFile(ctx).Put(&mf); err != nil {
+		if err := SaveTrack(ctx, ds, &mf); err != nil {
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				continue
 			}

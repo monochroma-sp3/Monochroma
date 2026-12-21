@@ -52,6 +52,8 @@ transferer/venv/
 hifi-api/
 .env.local
 token.json
+tidal_token.json
+.tidal-token-*
 navidrome.toml
 # Built server binaries (root only — must NOT match feishin/src/**/navidrome/*)
 /navidrome_mnc
@@ -59,3 +61,6 @@ navidrome.toml
 mnc-final-server.log
 temp_index.html
 *.log
+
+# Local chat transcripts (may contain local paths and logs)
+chat-logs/

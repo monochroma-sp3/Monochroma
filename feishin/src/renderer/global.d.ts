@@ -1,6 +1,7 @@
 declare global {
     interface Window {
         ANALYTICS_DISABLED?: boolean | string;
+        FIRST_TIME?: boolean | string;
         FS_AUTO_DJ_ALBUM_STRATEGY?: string;
         FS_AUTO_DJ_ENABLED?: string;
         FS_AUTO_DJ_ITEM_COUNT?: string;
@@ -85,8 +86,6 @@ declare global {
         FS_PLAYBACK_TRANSCODE_ENABLED?: string;
         FS_PLAYBACK_TRANSCODE_FORMAT?: string;
         FS_PLAYBACK_WEB_AUDIO?: string;
-        ENABLE_REGISTRATION?: boolean | string;
-        FIRST_TIME?: boolean | string;
         LEGACY_AUTHENTICATION?: boolean | string;
         REMOTE_URL?: string;
         SERVER_LOCK?: boolean | string;
