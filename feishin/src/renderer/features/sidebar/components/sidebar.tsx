@@ -143,6 +143,17 @@ export const Sidebar = () => {
                 />
                 <Text fw={700} style={{ fontSize: '1.25rem', letterSpacing: '-0.01em' }}>
                     Monochroma
+                    <sup
+                        style={{
+                            fontSize: '0.6em',
+                            lineHeight: 0,
+                            marginLeft: '0.15em',
+                            opacity: 0.6,
+                            verticalAlign: 'super',
+                        }}
+                    >
+                        v2
+                    </sup>
                 </Text>
             </Group>
             <ScrollArea allowDragScroll className={styles.scrollArea}>
