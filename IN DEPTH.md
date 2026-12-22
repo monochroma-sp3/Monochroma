@@ -64,6 +64,7 @@ DASH manifest (FLAC in fragmented MP4) ──► re-wrapped as a native .flac:
 | `models.go` | All Tidal data types: `TidalTrack`, `TidalAlbum`, `TidalArtist`, manifest structs (BTS / DASH). Helper functions: `TidalCoverURL`, `TidalArtistImageURL`, `TidalTrackID`, `TidalAlbumID`, `TidalArtistID`. |
 | `converter.go` | `TrackToMediaFile`, `AlbumToModel`, `ArtistRefToModel`. Maps quality → bitrate/codec/suffix. Extracts replay gain, explicit flag, multi-artist credits. |
 | `sync.go` | JIT sync engine. `SyncSearch` fires three parallel searches (tracks + albums + artists) via `sync.WaitGroup`. Upserts results into `media_file` / `album` / `artist`. `GetOrCreateTidalLibrary` manages the virtual library row. 60 s dedup cache prevents hammering Tidal on repeat queries. |
+| `lyrics.go` | On-demand lyrics. See [Lyrics](#lyrics). |
 | `manifest.go` | Streaming path: `trackManifests` → DASH segments → native FLAC file (frames copied verbatim, STREAMINFO from the init segment's `dfLa` box, a SEEKTABLE point per segment) served by `pieceReader`, seekable. Falls back to Tidal's FLAC-in-MP4 if a segment has an unexpected structure, and serves AAC as MP4. Rejects DRM manifests and previews. |
 | `quality.go` | Honest audio labels: `EstimateAudio` from Tidal's tags at import, a background probe (manifest + STREAMINFO) that stores the exact codec/sample rate/bit depth/bit rate, `RecordStreamedQuality` after a stream, and `SaveTrack`, which keeps measured values when a track is re-synced. |
 | `dash.go` | DASH MPD parser. Base64-decodes the manifest XML, extracts initialization segment and media template, streams segments sequentially as an `io.Reader`. |
@@ -104,4 +105,8 @@ IDs follow a stable naming scheme:
 
 The Subsonic `search3` handler does the same but with a 60 s TTL and popularity-based reranking: local results keep their BM25 order; Tidal results are appended sorted by popularity DESC.
 
+### Lyrics
 
+`LyricsPriority` (default `.lrc,.txt,embedded,tidal`) has a `tidal` source that calls `/v1/tracks/{id}/lyrics` when a client asks for the lyrics of a Tidal track (Subsonic `getLyricsBySongId`, used by Feishin, and `getLyrics`). Time-synced lyrics are preferred; plain text is the fallback. If you set `LyricsPriority` yourself, include `tidal` in it.
+
+Results are cached in memory for 24 hours, and "no lyrics" for one hour. Nothing is written to the database, so the `/app` player, which only reads embedded lyrics, does not show them.
