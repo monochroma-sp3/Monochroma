@@ -17,3 +17,24 @@ cache
 music
 music.old
 !Dockerfile
+
+# Credentials, local data and tooling: never send them to the build
+**/.env
+**/.env.*
+!.env.example
+**/token.json
+**/tidal_token*
+**/.tidal-token-*
+*.db*
+*.log
+*.bak
+navidrome-*
+navidrome_*
+hifi-api
+chat-logs
+**/.claude
+CLAUDE.md
+AGENTS.md
+**/node_modules
+**/venv
+feishin/out

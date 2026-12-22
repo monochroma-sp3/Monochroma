@@ -10,9 +10,11 @@ Monochroma is a [Navidrome](https://www.navidrome.org) fork that adds **Tidal st
 
 - [Self-hosting Guide](#self-hosting)
   - [Updating an existing instance](#updating-an-existing-instance)
-- [How the Tidal Integration Works](https://github.com/monochroma-sp3/Monochroma/blob/master/IN%20DEPTH.md)
-- [About AI usage in this project](https://github.com/monochroma-sp3/Monochroma#about-ai-in-this-project)
-- [Contribution](https://github.com/monochroma-sp3/Monochroma#contribution)
+- [Architecture](#architecture)
+  - [Repository layout](#repository-layout)
+- [How the Tidal Integration Works](IN%20DEPTH.md)
+- [About AI usage in this project](#about-ai-in-this-project)
+- [Contribution](#contribution)
 
 ---
 # Self-Hosting
@@ -29,7 +31,7 @@ cd Monochroma
 
 > **Building manually?** Don't use a bare `go build`: the server embeds `ui/build/*` at compile time and that directory isn't checked in, so a plain `go build` produces a binary whose `/app` returns *404 page not found*. Use `make build`, which builds the admin UI first, or run `setup.sh`.
 
-Once running, open `http://localhost:4533` for the Feishin UI (`/app` for Navidrome's own admin UI). Put it behind a reverse proxy (nginx/Caddy) with TLS for anything beyond local use,.
+Once running, open `http://localhost:4533` for the Feishin UI (`/app` for Navidrome's own admin UI). Put it behind a reverse proxy (nginx/Caddy) with TLS for anything beyond local use.
 
 ### Tidal account
 
@@ -63,6 +65,50 @@ A few things worth knowing:
 - **Local edits can block the pull.** If you've modified tracked files, `git pull` will complain; `git stash`, pull, then `git stash pop`. Note that `navidrome.toml` is gitignored, so ordinary configuration changes never conflict.
 
 Always re-run the build after pulling, even for a change that looks like it only touched the frontend. Both UIs are compiled into (or served from disk beside) the binary, so new code does nothing until it is rebuilt.
+
+---
+# Architecture
+
+One Go binary does almost everything: it serves both web UIs and the Subsonic API, and talks to Tidal directly. The only other process is the optional playlist importer.
+
+```
+ Browser: Feishin (/), admin UI (/app)       Subsonic apps
+        │                 │                       │
+        │ CSV / URL       │ /api, /auth, /rest    │ /rest
+        ▼                 ▼                       ▼
+ ┌──────────────┐  /rest  ┌─────────────────────────────────────┐
+ │ transferer   ├────────►│ navidrome (Go, port 4533)           │
+ │ Flask, :8080 │         │  server/      HTTP, native API,     │
+ │ (optional)   │         │               Subsonic API          │
+ └──────────────┘         │  core/tidal/  search, streaming,    │
+                          │               discography, lyrics   │
+                          └──────┬──────────┬────────────┬──────┘
+                                 ▼          ▼            ▼
+                            SQLite DB   local music   Tidal API + CDN
+```
+
+- **Virtual library.** Tidal artists, albums and tracks are stored in the same SQLite database as your local music, as metadata only. No audio is saved to the library.
+- **Just-in-time sync.** Searching imports the matching results from Tidal, and opening an album loads its full track list. This works in both Feishin and Subsonic apps.
+- **Background discography sync.** Artists you search for or open are queued, and all their albums, EPs and singles are imported slowly in the background. This grows the database; turn it off with `[Tidal] SyncDiscography = false`.
+- **Lossless streaming.** The server fetches FLAC from Tidal (up to 24-bit/192 kHz) and proxies it as a native, seekable `.flac`, without re-encoding. If FLAC isn't available, it falls back to AAC.
+- **Lyrics.** Local `.lrc`/`.txt` files and embedded lyrics come first, then Tidal's, time-synced when available. The order is set by `LyricsPriority`.
+- **Accounts.** There is no public sign-up. The first visit creates the admin, who then creates the other accounts from **Platform → Accounts**.
+- **Playlist import.** The transferer reads Spotify and Apple Music CSV exports or YouTube playlist URLs, matches each track through the server's Subsonic API, and creates the playlist in your account.
+
+## Repository layout
+
+| Path | What it is |
+|------|------------|
+| `core/tidal/` | Tidal integration: login, API client, sync, streaming, lyrics |
+| `server/` | HTTP layer: `subsonic/` (Subsonic API), `nativeapi/` (REST API used by the web UIs) |
+| `core/`, `model/`, `persistence/`, `scanner/`, `db/` | Navidrome's services, data model, SQLite storage, file scanner and migrations |
+| `feishin/` | Feishin web client, the default UI. Served from `feishin/out/web` on disk |
+| `ui/` | Navidrome's admin UI, embedded in the binary at build time |
+| `transferer/` | Playlist importer (Python/Flask) |
+| `setup.sh` | Installer and updater |
+| `navidrome.toml.example`, `.env.example` | Configuration templates |
+
+For the details of the Tidal integration, see [IN DEPTH.md](IN%20DEPTH.md).
 
 ---
 # About AI in this project
