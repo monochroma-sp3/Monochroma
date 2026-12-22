@@ -148,6 +148,7 @@ func (api *Router) GetMusicDirectory(r *http.Request) (*responses.Subsonic, erro
 
 	switch v := entity.(type) {
 	case *model.Artist:
+		tidal.ArtistOpened(api.ds, v.ID)
 		dir, err = api.buildArtistDirectory(ctx, v)
 	case *model.Album:
 		if conf.Server.Tidal.Enabled && v.ExternalSource == "tidal" {
@@ -188,6 +189,7 @@ func (api *Router) GetArtist(r *http.Request) (*responses.Subsonic, error) {
 		log.Error(ctx, "Error retrieving artist", "id", id, err)
 		return nil, err
 	}
+	tidal.ArtistOpened(api.ds, artist.ID)
 
 	response := newResponse()
 	response.ArtistWithAlbumsID3, err = api.buildArtist(r, artist)

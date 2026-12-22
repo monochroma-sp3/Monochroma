@@ -426,6 +426,27 @@ func (r *artistRepository) RefreshStats(allArtists bool) (int64, error) {
 		return 0, nil
 	}
 
+	totalRowsAffected, err := r.RefreshStatsFor(allTouchedArtistIDs...)
+	if err != nil {
+		return totalRowsAffected, err
+	}
+
+	// Remove library_artist entries for artists that no longer have any content in any library
+	cleanupSQL := Delete("library_artist").Where("stats = '{}'")
+	cleanupRows, err := r.executeSQL(cleanupSQL)
+	if err != nil {
+		log.Warn(r.ctx, "Failed to cleanup empty library_artist entries", "error", err)
+	} else if cleanupRows > 0 {
+		log.Debug(r.ctx, "Cleaned up empty library_artist entries", "rowsDeleted", cleanupRows)
+	}
+
+	log.Debug(r.ctx, "RefreshStats: Successfully updated stats.", "totalArtistsProcessed", len(allTouchedArtistIDs), "totalDBRowsAffected", totalRowsAffected)
+	return totalRowsAffected, nil
+}
+
+// RefreshStatsFor recalculates the per-library stats of the given artists only. Unlike RefreshStats,
+// it does not remove library_artist entries left without content.
+func (r *artistRepository) RefreshStatsFor(artistIDs ...string) (int64, error) {
 	// Template for the batch update with placeholder markers that we'll replace
 	// This now calculates per-library statistics and stores them in library_artist.stats
 	batchUpdateStatsSQL := `
@@ -493,7 +514,7 @@ func (r *artistRepository) RefreshStats(allArtists bool) (int64, error) {
 	const batchSize = 1000
 
 	batchCounter := 0
-	for artistIDBatch := range slice.CollectChunks(slices.Values(allTouchedArtistIDs), batchSize) {
+	for artistIDBatch := range slice.CollectChunks(slices.Values(artistIDs), batchSize) {
 		batchCounter++
 		log.Trace(r.ctx, "RefreshStats: Processing batch", "batchNum", batchCounter, "batchSize", len(artistIDBatch))
 
@@ -527,17 +548,6 @@ func (r *artistRepository) RefreshStats(allArtists bool) (int64, error) {
 		}
 		totalRowsAffected += rowsAffected
 	}
-
-	// // Remove library_artist entries for artists that no longer have any content in any library
-	cleanupSQL := Delete("library_artist").Where("stats = '{}'")
-	cleanupRows, err := r.executeSQL(cleanupSQL)
-	if err != nil {
-		log.Warn(r.ctx, "Failed to cleanup empty library_artist entries", "error", err)
-	} else if cleanupRows > 0 {
-		log.Debug(r.ctx, "Cleaned up empty library_artist entries", "rowsDeleted", cleanupRows)
-	}
-
-	log.Debug(r.ctx, "RefreshStats: Successfully updated stats.", "totalArtistsProcessed", len(allTouchedArtistIDs), "totalDBRowsAffected", totalRowsAffected)
 	return totalRowsAffected, nil
 }
 

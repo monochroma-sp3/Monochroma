@@ -77,6 +77,9 @@ const (
 	rateLimitMaxDelay   = 10 * time.Second
 	albumItemsPageSize  = 100
 	albumItemsMax       = 1000
+
+	artistReleasesPageSize = 100
+	artistReleasesMax      = 500
 )
 
 // apiError is a non-2xx answer from Tidal's API.
@@ -297,6 +300,43 @@ func (c *Client) GetArtist(ctx context.Context, id int) (*ArtistResponse, error)
 		}
 	}
 	return &resp, nil
+}
+
+// GetArtistReleases gets every album, EP and single of an artist, up to
+// artistReleasesMax of each. Unlike GetArtistAlbums it follows the paging and
+// fails if any page does, so a nil error means the list is complete.
+func (c *Client) GetArtistReleases(ctx context.Context, id int) ([]TidalAlbum, error) {
+	var all []TidalAlbum
+	seen := map[int]bool{}
+	for _, filter := range []string{"", "EPSANDSINGLES"} {
+		for offset := 0; ; offset += artistReleasesPageSize {
+			if offset >= artistReleasesMax {
+				log.Warn(ctx, "Tidal artist has too many releases, list truncated", "artistID", id, "filter", filter, "max", artistReleasesMax)
+				break
+			}
+			params := pagingParams(artistReleasesPageSize, offset)
+			if filter != "" {
+				params.Set("filter", filter)
+			}
+			var page struct {
+				TotalNumberOfItems int          `json:"totalNumberOfItems"`
+				Items              []TidalAlbum `json:"items"`
+			}
+			if err := c.doGet(ctx, fmt.Sprintf("/artists/%d/albums", id), params, &page); err != nil {
+				return nil, err
+			}
+			for _, al := range page.Items {
+				if al.ID != 0 && !seen[al.ID] {
+					seen[al.ID] = true
+					all = append(all, al)
+				}
+			}
+			if len(page.Items) == 0 || offset+artistReleasesPageSize >= page.TotalNumberOfItems {
+				break
+			}
+		}
+	}
+	return all, nil
 }
 
 // GetArtistAlbums gets an artist's albums and EPs/singles. With skipTracks it

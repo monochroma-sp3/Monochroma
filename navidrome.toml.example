@@ -33,6 +33,11 @@ Enabled        = true
 DefaultQuality = "HI_RES_LOSSLESS"
 # Catalog region for search/metadata.
 CountryCode    = "US"
+# Import the full discography (every album, EP, single and track) of each artist
+# found by a search or opened, slowly and in the background. Makes artist pages
+# complete, but grows the database: set to false to only store what is searched
+# or opened.
+SyncDiscography = true
 # Where the OAuth token is stored. Default: <DataFolder>/tidal_token.json.
 # Keep this file private: it grants access to your Tidal account.
 # TokenFile    = "/path/to/tidal_token.json"

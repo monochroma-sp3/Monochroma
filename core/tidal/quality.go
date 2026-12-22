@@ -79,13 +79,8 @@ func audioPropertiesOf(mf *model.MediaFile) model.AudioProperties {
 // measured audio properties of the same codec they are kept; otherwise the
 // track is queued for measuring.
 func SaveTrack(ctx context.Context, ds model.DataStore, mf *model.MediaFile) error {
-	repo := ds.MediaFile(ctx)
-	measured := false
-	if old, err := repo.Get(mf.ID); err == nil && old.Size > 0 && old.Codec == mf.Codec && old.SampleRate > 0 {
-		setAudioProperties(mf, audioPropertiesOf(old))
-		measured = true
-	}
-	if err := repo.Put(mf); err != nil {
+	measured, err := saveTrackUnprobed(ctx, ds, mf)
+	if err != nil {
 		return err
 	}
 	if !measured {
@@ -94,6 +89,18 @@ func SaveTrack(ctx context.Context, ds model.DataStore, mf *model.MediaFile) err
 		}
 	}
 	return nil
+}
+
+// saveTrackUnprobed is SaveTrack without the quality probe, which costs extra
+// Tidal requests per track. It reports whether the row holds measured values.
+func saveTrackUnprobed(ctx context.Context, ds model.DataStore, mf *model.MediaFile) (bool, error) {
+	repo := ds.MediaFile(ctx)
+	measured := false
+	if old, err := repo.Get(mf.ID); err == nil && old.Size > 0 && old.Codec == mf.Codec && old.SampleRate > 0 {
+		setAudioProperties(mf, audioPropertiesOf(old))
+		measured = true
+	}
+	return measured, repo.Put(mf)
 }
 
 // RecordStreamedQuality updates a track's labels with the format it was just

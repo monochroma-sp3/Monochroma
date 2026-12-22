@@ -64,6 +64,7 @@ DASH manifest (FLAC in fragmented MP4) ──► re-wrapped as a native .flac:
 | `models.go` | All Tidal data types: `TidalTrack`, `TidalAlbum`, `TidalArtist`, manifest structs (BTS / DASH). Helper functions: `TidalCoverURL`, `TidalArtistImageURL`, `TidalTrackID`, `TidalAlbumID`, `TidalArtistID`. |
 | `converter.go` | `TrackToMediaFile`, `AlbumToModel`, `ArtistRefToModel`. Maps quality → bitrate/codec/suffix. Extracts replay gain, explicit flag, multi-artist credits. |
 | `sync.go` | JIT sync engine. `SyncSearch` fires three parallel searches (tracks + albums + artists) via `sync.WaitGroup`. Upserts results into `media_file` / `album` / `artist`. `GetOrCreateTidalLibrary` manages the virtual library row. 60 s dedup cache prevents hammering Tidal on repeat queries. |
+| `discography.go` | Background discography sync: a single paced worker that imports every release and track of the artists found by searches or opened by users. See [Background discography sync](#background-discography-sync). |
 | `lyrics.go` | On-demand lyrics. See [Lyrics](#lyrics). |
 | `manifest.go` | Streaming path: `trackManifests` → DASH segments → native FLAC file (frames copied verbatim, STREAMINFO from the init segment's `dfLa` box, a SEEKTABLE point per segment) served by `pieceReader`, seekable. Falls back to Tidal's FLAC-in-MP4 if a segment has an unexpected structure, and serves AAC as MP4. Rejects DRM manifests and previews. |
 | `quality.go` | Honest audio labels: `EstimateAudio` from Tidal's tags at import, a background probe (manifest + STREAMINFO) that stores the exact codec/sample rate/bit depth/bit rate, `RecordStreamedQuality` after a stream, and `SaveTrack`, which keeps measured values when a track is re-synced. |
@@ -104,6 +105,20 @@ IDs follow a stable naming scheme:
 `tidalJITMiddleware` wraps every `GET /api/song`, `/api/album`, `/api/artist` request. It extracts the search query from the `_filter` JSON param (react-admin format) or direct `title`/`name` query params, then calls `SyncSearch` synchronously (blocking the request until the sync completes or its own internal timeout elapses) — throttled to once per 10 seconds per query — so the DB is populated before the response is served.
 
 The Subsonic `search3` handler does the same but with a 60 s TTL and popularity-based reranking: local results keep their BM25 order; Tidal results are appended sorted by popularity DESC.
+
+### Background discography sync
+
+Searches only import what they match, so each artist they surface (artist hits and the main artist of track and album hits) is queued in `discography.go`. One worker processes one step at a time with a 500 ms pause, so playback and searches are not starved of Tidal's rate limit or SQLite's write lock:
+
+1. Refresh the artist's name and picture and save all albums, EPs and singles (paged, up to 500 of each).
+2. Import the tracks of the releases that are not complete in the database yet.
+3. Recalculate the counts of the artists involved and store the sync time in `property` (`TidalDiscography-<id>`).
+
+- Opening an artist (`GET /api/artist/{id}`, Subsonic `getArtist`/`getMusicDirectory`) moves it to the front of the queue, without delaying the request. Release lists of other artists come next, their tracks last.
+- A finished artist is checked again for new releases when opened after 24 hours, or seen in a search after 7 days. Only new or incomplete releases are downloaded.
+- Guest artists on imported releases, and "Various Artists", are not queued: following them would crawl the whole catalog.
+- Failed steps pause the worker for 30 s and are tried 3 times. The queue is in memory: after a restart, unfinished artists resume when they are next seen or opened.
+- `[Tidal] SyncDiscography = false` turns it off.
 
 ### Lyrics
 

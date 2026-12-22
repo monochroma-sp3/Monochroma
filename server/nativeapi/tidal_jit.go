@@ -94,6 +94,18 @@ func (api *Router) tidalAlbumJITMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// tidalArtistOpenedMiddleware puts the discography of a Tidal artist being
+// opened (GET /artist/{id}) at the front of the background sync queue. It never
+// delays the request.
+func (api *Router) tidalArtistOpenedMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			tidal.ArtistOpened(api.ds, path.Base(r.URL.Path))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requestedTidalAlbums returns the Tidal IDs of the albums a request opens.
 func requestedTidalAlbums(r *http.Request) []int {
 	candidates := r.URL.Query()["album_id"]

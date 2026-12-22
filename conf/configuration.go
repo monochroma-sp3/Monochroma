@@ -264,6 +264,9 @@ type tidalOptions struct {
 	TokenFile      string
 	CountryCode    string
 	DefaultQuality string
+	// SyncDiscography imports, in the background, every release and track of
+	// each artist found by a search or opened by a user.
+	SyncDiscography bool
 }
 
 type feishinOptions struct {
@@ -836,6 +839,7 @@ func setViperDefaults() {
 	viper.SetDefault("tidal.tokenfile", "")
 	viper.SetDefault("tidal.countrycode", "US")
 	viper.SetDefault("tidal.defaultquality", "HI_RES_LOSSLESS")
+	viper.SetDefault("tidal.syncdiscography", true)
 	viper.SetDefault("feishin.enabled", false)
 	viper.SetDefault("feishin.path", "")
 	viper.SetDefault("feishin.transferurl", "")

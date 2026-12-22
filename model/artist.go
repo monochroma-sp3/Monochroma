@@ -95,6 +95,9 @@ type ArtistRepository interface {
 	RefreshPlayCounts() (int64, error)
 	RefreshStats(allArtists bool) (int64, error)
 
+	// RefreshStatsFor recalculates the stats of specific artists, without scanning the whole table
+	RefreshStatsFor(artistIDs ...string) (int64, error)
+
 	AnnotatedRepository
 	SearchableRepository[Artists]
 }

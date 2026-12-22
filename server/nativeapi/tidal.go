@@ -212,6 +212,7 @@ func tidalImportTrack(client *tidal.Client, ds model.DataStore) http.HandlerFunc
 			return
 		}
 
+		tidal.DiscoverArtists(ds, track.Artist.ID)
 		log.Info(ctx, "Imported Tidal track", "tidalID", tidalID, "title", track.Title, "artist", track.Artist.Name)
 
 		w.Header().Set("Content-Type", "application/json")
@@ -312,6 +313,7 @@ func tidalImportAlbum(client *tidal.Client, ds model.DataStore) http.HandlerFunc
 			imported++
 		}
 
+		tidal.DiscoverArtists(ds, album.Artist.ID)
 		log.Info(ctx, "Imported Tidal album", "tidalID", tidalID, "title", album.Title,
 			"artist", album.Artist.Name, "tracks", imported)
 

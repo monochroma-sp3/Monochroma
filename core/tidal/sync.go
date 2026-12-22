@@ -2,7 +2,10 @@ package tidal
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,20 +152,20 @@ func SyncSearchWithLibrary(ctx context.Context, ds model.DataStore, client *Clie
 		}
 	}
 
+	discoverSearched(ds, tracksResp, artistsResp, albumsResp)
+
 	if tracksResp == nil || len(tracksResp.Data.Items) == 0 {
-		if imp := (artistsResp != nil && artistsResp.Data.Artists != nil && len(artistsResp.Data.Artists.Items) > 0) ||
-			(albumsResp != nil && albumsResp.Data.Albums != nil && len(albumsResp.Data.Albums.Items) > 0); imp {
-			refreshArtistStatsAsync(ds)
-		}
 		return nil
 	}
 
+	artistIDs := map[string]struct{}{}
 	imported := 0
 	for _, track := range tracksResp.Data.Items {
 		// Ensure every credited artist exists, not just the primary one:
 		// TrackToMediaFile turns the whole list into participant rows, which
 		// have a FOREIGN KEY onto artist(id).
 		ensureTrackArtists(ctx, ds, track, libraryID)
+		addTrackArtistIDs(artistIDs, track)
 
 		// Ensure album exists
 		albumID := TidalAlbumID(track.Album.ID)
@@ -188,25 +191,32 @@ func SyncSearchWithLibrary(ctx context.Context, ds model.DataStore, client *Clie
 	}
 
 	if imported > 0 {
-		refreshArtistStatsAsync(ds)
+		go refreshArtistStats(context.WithoutCancel(ctx), ds, artistIDs)
 	}
 
 	log.Debug(ctx, "JIT Tidal sync completed", "query", query, "imported", imported)
 	return nil
 }
 
-// refreshArtistStatsAsync kicks the artist stats refresh off to a goroutine
-// with a fresh background context. Previously this ran inline at the tail
-// of SyncSearch, blocking the JIT path on a full table scan; the stats only
-// affect things like album counts shown in the browse UI, which tolerate a
-// brief lag just fine.
-func refreshArtistStatsAsync(ds model.DataStore) {
-	go func() {
-		ctx := context.Background()
-		if _, err := ds.Artist(ctx).RefreshStats(false); err != nil {
-			log.Error(ctx, "Failed to refresh artist stats after JIT sync", err)
+// refreshArtistStats recalculates the counts of the given artists only. The
+// repository's RefreshStats(false) is not usable here: the Tidal library is
+// never scanned, so it would recalculate every artist in the database.
+func refreshArtistStats(ctx context.Context, ds model.DataStore, artistIDs map[string]struct{}) {
+	if len(artistIDs) == 0 {
+		return
+	}
+	if _, err := ds.Artist(ctx).RefreshStatsFor(slices.Collect(maps.Keys(artistIDs))...); err != nil {
+		log.Error(ctx, "Failed to refresh artist stats after Tidal sync", err)
+	}
+}
+
+// addTrackArtistIDs collects the database IDs of a track's credited artists.
+func addTrackArtistIDs(ids map[string]struct{}, track TidalTrack) {
+	for _, ref := range append([]TidalArtistRef{track.Artist}, track.Artists...) {
+		if ref.ID != 0 {
+			ids[TidalArtistID(ref.ID)] = struct{}{}
 		}
-	}()
+	}
 }
 
 const (
@@ -268,12 +278,30 @@ func SyncAlbum(ctx context.Context, ds model.DataStore, client *Client, tidalID 
 		return fmt.Errorf("tidal album %d not found", tidalID)
 	}
 
-	// Ensure artists exist
+	artistIDs := map[string]struct{}{}
+	imported, err := importAlbum(ctx, ds, al, libraryID, artistIDs, SaveTrack)
+	if err != nil {
+		log.Error(ctx, "Some of a Tidal album could not be saved", "album", al.Title, err)
+	}
+	if imported > 0 {
+		refreshArtistStats(ctx, ds, artistIDs)
+	}
+	DiscoverArtists(ds, al.Artist.ID)
+
+	log.Debug(ctx, "JIT Tidal album sync completed", "album", al.Title, "imported", imported)
+	return nil
+}
+
+// importAlbum stores an album, its tracks (al.Items) and every artist credited
+// on them, whose IDs are added to artistIDs. It carries on past rows that fail,
+// returning how many tracks were saved and the errors found.
+func importAlbum(ctx context.Context, ds model.DataStore, al TidalAlbum, libraryID int, artistIDs map[string]struct{},
+	save func(context.Context, model.DataStore, *model.MediaFile) error) (int, error) {
 	ensureAlbumArtists(ctx, ds, al, libraryID)
 
-	// Ensure album exists
-	if err := ensureTidalAlbumFull(ctx, ds, al, libraryID); err != nil {
-		log.Error(ctx, "Failed to save searched Tidal album", "title", al.Title, err)
+	var errs []error
+	if err := ensureTidalAlbumFull(ctx, ds, al, libraryID); err != nil && !isUniqueViolation(err) {
+		errs = append(errs, fmt.Errorf("saving album %d: %w", al.ID, err))
 	}
 
 	imported := 0
@@ -285,6 +313,7 @@ func SyncAlbum(ctx context.Context, ds model.DataStore, client *Client, tidalID 
 		}
 
 		ensureTrackArtists(ctx, ds, track, libraryID)
+		addTrackArtistIDs(artistIDs, track)
 
 		// Some tracks in album list don't have album info, populate it
 		track.Album.ID = al.ID
@@ -294,25 +323,23 @@ func SyncAlbum(ctx context.Context, ds model.DataStore, client *Client, tidalID 
 		mf := TrackToMediaFile(track, albumID, libraryID)
 		mf.ExternalSource = ExternalSourceTidal
 		mf.ExternalID = strconv.Itoa(track.ID)
+		mf.Year = ExtractYearFromDate(al.ReleaseDate)
+		mf.ReleaseDate = al.ReleaseDate
 
-		if err := SaveTrack(ctx, ds, &mf); err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-				continue
+		if err := save(ctx, ds, &mf); err != nil {
+			if !isUniqueViolation(err) {
+				errs = append(errs, fmt.Errorf("saving track %d: %w", track.ID, err))
 			}
-			log.Error(ctx, "Failed to save Tidal track during album sync", "trackID", track.ID, err)
 			continue
 		}
 		imported++
 	}
+	return imported, errors.Join(errs...)
+}
 
-	if imported > 0 {
-		if _, err := ds.Artist(ctx).RefreshStats(false); err != nil {
-			log.Error(ctx, "Failed to refresh artist stats after JIT sync", err)
-		}
-	}
-
-	log.Debug(ctx, "JIT Tidal album sync completed", "album", al.Title, "imported", imported)
-	return nil
+// isUniqueViolation reports an insert lost to a concurrent sync of the same row.
+func isUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 // GetOrCreateTidalLibrary finds or creates the virtual Tidal library in the database.

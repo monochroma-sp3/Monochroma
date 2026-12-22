@@ -70,7 +70,10 @@ func (api *Router) routes() http.Handler {
 			r.Use(api.tidalAlbumJITMiddleware)
 			api.R(r, "/song", model.MediaFile{}, false)
 			api.R(r, "/album", model.Album{}, false)
-			api.addArtistRoute(r)
+			r.Group(func(r chi.Router) {
+				r.Use(api.tidalArtistOpenedMiddleware)
+				api.addArtistRoute(r)
+			})
 		})
 		api.R(r, "/genre", model.Genre{}, false)
 		api.R(r, "/player", model.Player{}, true)

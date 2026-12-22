@@ -105,6 +105,13 @@ func (m *MockArtistRepo) RefreshStats(allArtists bool) (int64, error) {
 	return int64(len(m.Data)), nil
 }
 
+func (m *MockArtistRepo) RefreshStatsFor(artistIDs ...string) (int64, error) {
+	if m.Err {
+		return 0, errors.New("mock repo error")
+	}
+	return int64(len(artistIDs)), nil
+}
+
 func (m *MockArtistRepo) RefreshPlayCounts() (int64, error) {
 	if m.Err {
 		return 0, errors.New("mock repo error")
